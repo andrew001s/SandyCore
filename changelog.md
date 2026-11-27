@@ -1,3 +1,9 @@
+## v2.22.1 (2026-11-27)
+
+### Fix
+
+- update skill registry cache fingerprint and last updated date
+
 ## v2.22.0 (2026-11-14)
 
 ### Feat
