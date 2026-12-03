@@ -16,8 +16,11 @@ from app.models.ai_relay_models import (
 )
 from app.models.message_model import MessageModel
 from app.services import ai_relay
+from app.services.client_settings import load_effective_settings
 from app.services.gemini import (
     build_local_context,
+    clear_history,
+    get_history_entries,
     local_stream_stats,
     record_local_task,
     run_local_order,
@@ -73,9 +76,18 @@ async def gemini_stream(
         partes: list[str] = []
         stream_result: dict[str, bool | str | None] = {}
         try:
-            async for piece in stream_sandy_shandrew(
-                message_payload.message, current_user.user_id, stream_result
-            ):
+            if message_payload.source is None:
+                response_stream = stream_sandy_shandrew(
+                    message_payload.message, current_user.user_id, stream_result
+                )
+            else:
+                response_stream = stream_sandy_shandrew(
+                    message_payload.message,
+                    current_user.user_id,
+                    stream_result,
+                    source=message_payload.source,
+                )
+            async for piece in response_stream:
                 partes.append(piece)
                 yield _sse("delta", {"text": piece})
             payload = {"message": "".join(partes)}
@@ -119,6 +131,25 @@ async def local_ai_context(current_user: ClerkUser = Depends(verify_clerk_sessio
     except Exception as exc:
         status_code, body = error_payload(exc)
         return JSONResponse(status_code=status_code, content=body)
+
+
+@router.get("/ai/memory")
+async def get_conversation_memory(current_user: ClerkUser = Depends(verify_clerk_session)):
+    settings = await load_effective_settings(current_user.user_id)
+    enabled = settings.get("conversation_memory_enabled", True) is not False
+    if enabled:
+        entries = get_history_entries(current_user.user_id)
+    else:
+        clear_history(current_user.user_id)
+        entries = []
+    return JSONResponse(status_code=200, content={"enabled": enabled, "entries": entries})
+
+
+@router.delete("/ai/memory")
+async def delete_conversation_memory(current_user: ClerkUser = Depends(verify_clerk_session)):
+    deleted_count = len(get_history_entries(current_user.user_id))
+    clear_history(current_user.user_id)
+    return JSONResponse(status_code=200, content={"deleted": deleted_count})
 
 
 @router.post("/ai/local/order")

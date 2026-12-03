@@ -24,6 +24,32 @@ class CharacterProfileModel(BaseModel):
     local_tts_voice: Optional[str] = Field(default=None, max_length=128)
 
 
+class VrmIdlePresetSettingsModel(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    breathAmount: float = Field(ge=0, le=2, allow_inf_nan=False)
+    swayAmount: float = Field(ge=0, le=2, allow_inf_nan=False)
+    speed: float = Field(ge=0.25, le=2, allow_inf_nan=False)
+
+
+class VrmIdlePresetModel(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    id: str = Field(min_length=1, max_length=64)
+    name: str = Field(min_length=1, max_length=28)
+    settings: VrmIdlePresetSettingsModel
+
+
+class VrmSceneModel(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    id: str = Field(min_length=1, max_length=64)
+    name: str = Field(min_length=1, max_length=28)
+    background: dict
+    idle: dict
+    camera: Optional[dict] = None
+
+
 class ClientSettingsModel(BaseModel):
     twitch_channel: Optional[str] = None
     gemini_api_key: Optional[str] = None
@@ -48,6 +74,8 @@ class ClientSettingsModel(BaseModel):
     character_profiles: Optional[list[CharacterProfileModel]] = Field(
         default=None, max_length=50
     )
+    vrm_idle_presets: Optional[list[VrmIdlePresetModel]] = Field(default=None, max_length=50)
+    vrm_scenes: Optional[list[VrmSceneModel]] = Field(default=None, max_length=50)
     prompt_overrides: Optional[dict] = None
     feature_flags: Optional[dict] = None
     custom_banned_words: Optional[list[str]] = None
@@ -58,6 +86,7 @@ class ClientSettingsModel(BaseModel):
     chat_trigger_mode: Optional[Literal["batch", "command"]] = None
     chat_command: Optional[str] = Field(default=None, max_length=32)
     onboarding_completed: Optional[bool] = None
+    conversation_memory_enabled: Optional[bool] = None
     vrm_trigger_rules: Optional[list[dict]] = None
     automatic_reaction_mappings: Optional[dict[str, str]] = None
     automatic_reaction_scope: Optional[Literal["pngtuber", "live2d", "vrm", "vtubestudio"]] = None

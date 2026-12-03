@@ -381,7 +381,7 @@ async def client_gemini(
     name: str | None = None,
 ) -> str:
     client = await _get_ai_client(user_id)
-    context = generate_context(user_id)
+    context = await _context_for_user(user_id)
     # El mensaje NO se repite aquí: los adaptadores ya lo mandan como turno de
     # usuario. Enviarlo también dentro del prompt lo duplicaba en la petición.
     full_prompt = f"{prompt}\nHistorial conversacion: {context}"
@@ -417,11 +417,27 @@ def generate_context(user_id: str | None = None) -> str:
     return "\n".join(_history_by_user.get(_history_key(user_id), ()))
 
 
+def get_history_entries(user_id: str | None = None) -> list[str]:
+    return list(_history_by_user.get(_history_key(user_id), ()))
+
+
 def clear_history(user_id: str | None = None) -> None:
     _history_by_user.pop(_history_key(user_id), None)
 
 
-def _record_exchange(
+async def _context_for_user(user_id: str | None = None) -> str:
+    try:
+        settings = await load_effective_settings(user_id or get_active_user_id())
+    except Exception as exc:
+        print(f"[AI MEMORY] No se pudo consultar la preferencia de memoria: {type(exc).__name__}")
+        return ""
+    if settings.get("conversation_memory_enabled", True) is False:
+        clear_history(user_id)
+        return ""
+    return generate_context(user_id)
+
+
+async def _record_exchange(
     user_entry: str,
     response: str,
     user_id: str | None = None,
@@ -436,6 +452,14 @@ def _record_exchange(
     modelo terminaba contestando de golpe todos los mensajes acumulados.
     """
     if not response:
+        return
+    try:
+        settings = await load_effective_settings(user_id or get_active_user_id())
+    except Exception as exc:
+        print(f"[AI MEMORY] No se pudo consultar la preferencia de memoria: {type(exc).__name__}")
+        return
+    if settings.get("conversation_memory_enabled", True) is False:
+        clear_history(user_id)
         return
     add_to_history(user_entry, user_id)
     add_to_history(f"{bot_prefix}{response}", user_id)
@@ -474,7 +498,7 @@ async def response_sandy(message: str, user_id: str | None = None) -> str:
     response = await _background_ai_response(
         message, prompts["vtuber"], user_id, persona_name(settings)
     )
-    _record_exchange("user:" + message, response, user_id)
+    await _record_exchange("user:" + message, response, user_id)
     await mark_activity(user_id)
     return response
 
@@ -508,7 +532,7 @@ async def response_sandy_shandrew(message: str, user_id: str | None = None) -> s
         return response
     elif response_type == "interaccion":
         response = await client_gemini(message, prompts["vtuber_shandrew"], user_id, persona_name(settings))
-        _record_exchange("streamer:" + message, response, user_id, bot_prefix="bot:")
+        await _record_exchange("streamer:" + message, response, user_id, bot_prefix="bot:")
         await mark_activity(user_id)
         return response
 
@@ -516,7 +540,7 @@ async def response_sandy_shandrew(message: str, user_id: str | None = None) -> s
         f"[GEMINI] response_assist.type inesperado: {getattr(response_assist, 'type', None)!r}"
     )
     response = await client_gemini(message, prompts["vtuber_shandrew"], user_id, persona_name(settings))
-    _record_exchange("streamer:" + message, response, user_id, bot_prefix="bot:")
+    await _record_exchange("streamer:" + message, response, user_id, bot_prefix="bot:")
     await mark_activity(user_id)
     return response
 
@@ -525,6 +549,7 @@ async def stream_sandy_shandrew(
     message: str,
     user_id: str | None = None,
     stream_result: dict[str, Any] | None = None,
+    source: str | None = None,
 ) -> AsyncIterator[str]:
     """Versión en streaming de `response_sandy_shandrew`.
 
@@ -536,10 +561,17 @@ async def stream_sandy_shandrew(
     prompts = build_prompt_bundle(settings)
     name = persona_name(settings)
 
-    response_assist = await client_gemini_order(
-        message, prompt=prompts["assist"], user_id=user_id
-    )
-    response_type = _normalize_label(getattr(response_assist, "type", None))
+    # El diálogo por micrófono ya es una conversación directa con Sandy.
+    # Clasificarla antes de responder añade una llamada completa al LLM (en
+    # modelos lentos puede duplicar la latencia inicial). El chat conserva el
+    # clasificador para órdenes del stream y consultas de estadísticas.
+    response_assist = None
+    response_type = "interaccion"
+    if source != "microphone":
+        response_assist = await client_gemini_order(
+            message, prompt=prompts["assist"], user_id=user_id
+        )
+        response_type = _normalize_label(getattr(response_assist, "type", None))
     from app.services.twitch.events.moderation_handler import (
         get_stream_info,
         moderator_actions,
@@ -548,6 +580,24 @@ async def stream_sandy_shandrew(
     entrada = message
     clave_prompt = "vtuber_shandrew"
     registrar = True
+
+    if source == "microphone":
+        channel_name = next(
+            (
+                str(settings.get(key) or "").strip()
+                for key in ("twitch_channel", "kick_channel", "youtube_channel_title")
+                if str(settings.get(key) or "").strip()
+            ),
+            "",
+        )
+        if channel_name:
+            prompts[clave_prompt] += (
+                "\n\nIdentidad de quien habla: estás conversando directamente con "
+                f"{channel_name}, creador/a y dueño/a del canal conectado. "
+                "Dirígete a esta persona como creador/a o por el nombre del canal "
+                "si suena natural. No la trates como espectador anónimo, random "
+                "ni como alguien del chat."
+            )
 
     if response_type == "orden":
         await moderator_actions(
@@ -567,7 +617,10 @@ async def stream_sandy_shandrew(
         )
 
     client = await _get_ai_client(user_id)
-    context = generate_context(user_id)
+    memory_enabled = settings.get("conversation_memory_enabled", True) is not False
+    context = generate_context(user_id) if memory_enabled else ""
+    if not memory_enabled:
+        clear_history(user_id)
     # Igual que en client_gemini: el mensaje no se repite dentro del prompt.
     full_prompt = f"{prompts[clave_prompt]}\nHistorial conversacion: {context}"
 
@@ -590,7 +643,7 @@ async def stream_sandy_shandrew(
     if registrar:
         # El historial solo se toca si hubo respuesta, igual que en el modo
         # no-streaming: un fallo a mitad no debe dejar el turno sin contestar.
-        _record_exchange(
+        await _record_exchange(
             "streamer:" + message, streamer.full_text, user_id, bot_prefix="bot:"
         )
     await mark_activity(user_id)
@@ -611,12 +664,31 @@ async def build_local_context(user_id: str | None = None) -> dict[str, Any]:
     settings = await load_effective_settings(user_id or get_active_user_id())
     prompts = build_prompt_bundle(settings)
     name = persona_name(settings)
-    history = generate_context(user_id)
+    memory_enabled = settings.get("conversation_memory_enabled", True) is not False
+    history = generate_context(user_id) if memory_enabled else ""
+    if not memory_enabled:
+        clear_history(user_id)
 
     def compose(clave: str) -> str:
         # Mismo formato que usa `client_gemini` para los proveedores en la nube,
         # para que el modelo local reciba exactamente lo mismo.
         return f"{prompts[clave]}\nHistorial conversacion: {history}"
+
+    channel_name = next(
+        (
+            str(settings.get(key) or "").strip()
+            for key in ("twitch_channel", "kick_channel", "youtube_channel_title")
+            if str(settings.get(key) or "").strip()
+        ),
+        "",
+    )
+    system_prompt = compose("vtuber_shandrew")
+    if channel_name:
+        system_prompt += (
+            "\n\nIdentidad de quien habla: estás conversando directamente con "
+            f"{channel_name}, creador/a y dueño/a del canal conectado. "
+            "No le trates como espectador anónimo, random ni como alguien del chat."
+        )
 
     return {
         "persona_name": name,
@@ -625,7 +697,7 @@ async def build_local_context(user_id: str | None = None) -> dict[str, Any]:
         # `system_prompt` es el que necesita el dictáfono: el creador del canal
         # hablándole a la VTuber. Los demás quedan disponibles por si el cliente
         # cubre otros casos.
-        "system_prompt": compose("vtuber_shandrew"),
+        "system_prompt": system_prompt,
         "prompts": {
             "vtuber": compose("vtuber"),
             "vtuber_shandrew": compose("vtuber_shandrew"),
@@ -703,7 +775,10 @@ async def try_local_task(
 
     prompts = build_prompt_bundle(settings)
     name = persona_name(settings)
-    context = generate_context(user_id)
+    memory_enabled = settings.get("conversation_memory_enabled", True) is not False
+    context = generate_context(user_id) if memory_enabled else ""
+    if not memory_enabled:
+        clear_history(user_id)
     full_prompt = f"{prompts[clave_prompt]}\nHistorial conversacion: {context}"
 
     enviado = await ai_relay.dispatch_task(
@@ -730,7 +805,7 @@ async def record_local_task(
     settings = await load_effective_settings(user_id or get_active_user_id())
     clean = _sanitize_reply(response, persona_name(settings))
     if clean:
-        _record_exchange("user:" + message, clean, user_id)
+        await _record_exchange("user:" + message, clean, user_id)
     return clean
 
 

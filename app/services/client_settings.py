@@ -35,6 +35,8 @@ SETTINGS_KEYS = {
     "voice_id",
     "persona_profile",
     "character_profiles",
+    "vrm_idle_presets",
+    "vrm_scenes",
     "prompt_overrides",
     "feature_flags",
     "custom_banned_words",
@@ -45,6 +47,7 @@ SETTINGS_KEYS = {
     "chat_trigger_mode",
     "chat_command",
     "onboarding_completed",
+    "conversation_memory_enabled",
     "vrm_trigger_rules",
     "expression_hotkeys",
     "expression_intensities",
@@ -177,6 +180,8 @@ def _defaults() -> dict[str, Any]:
         "voice_id": os.getenv("VOICE_ID"),
         "persona_profile": copy.deepcopy(_personality_template()),
         "character_profiles": [],
+        "vrm_idle_presets": [],
+        "vrm_scenes": [],
         "youtube_channel_id": None,
         "youtube_channel_title": None,
         "youtube_broadcast_id": None,
@@ -195,6 +200,7 @@ def _defaults() -> dict[str, Any]:
         # Vive en la cuenta, no en el navegador: si no, el onboarding reaparece
         # en cada dispositivo, en incógnito y al limpiar el almacenamiento.
         "onboarding_completed": False,
+        "conversation_memory_enabled": True,
     }
 
 

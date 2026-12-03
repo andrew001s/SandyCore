@@ -167,6 +167,7 @@ class OpenRouterAdapter(AIPort):
         stop_sequences = [s for s in (stop or []) if s][: self.MAX_STOP_SEQUENCES]
         extra = {"stop": stop_sequences} if stop_sequences else {}
         recibido = 0
+        first_token_elapsed: float | None = None
 
         try:
             stream = await self.client.chat.completions.create(
@@ -182,6 +183,8 @@ class OpenRouterAdapter(AIPort):
                 delta = getattr(choices[0], "delta", None)
                 texto = getattr(delta, "content", None) if delta else None
                 if texto:
+                    if first_token_elapsed is None:
+                        first_token_elapsed = time.perf_counter() - start
                     recibido += len(texto)
                     yield texto
         except Exception as exc:
@@ -190,7 +193,15 @@ class OpenRouterAdapter(AIPort):
             raise error from exc
 
         elapsed = time.perf_counter() - start
-        print(f"[OPENROUTER] Stream completo en {elapsed:.2f}s ({recibido} chars)")
+        first_token_label = (
+            f"primer token en {first_token_elapsed:.2f}s"
+            if first_token_elapsed is not None
+            else "sin tokens"
+        )
+        print(
+            f"[OPENROUTER] {first_token_label}; stream completo en "
+            f"{elapsed:.2f}s ({recibido} chars)"
+        )
 
     async def generate_structured(
         self, content: str, response_model: type[BaseModel]
