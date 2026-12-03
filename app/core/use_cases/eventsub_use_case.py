@@ -60,7 +60,7 @@ class EventSubUseCase:
         await self.websocket_port.broadcast_message(payload, user_id)
 
     async def publish_avatar_trigger(
-        self, event_name: str, data: dict, *, user_id: str
+        self, event_name: str, data: dict, *, user_id: str, source: str = "twitch"
     ) -> None:
         """Forward the original provider event to the avatar trigger graph."""
         await self.websocket_port.broadcast_message(
@@ -68,7 +68,7 @@ class EventSubUseCase:
                 "id": f"trigger_{uuid4().hex}",
                 "type": "avatar_trigger",
                 "trigger": event_name,
-                "source": "twitch",
+                "source": source,
                 "data": data,
                 "timestamp": datetime.now(timezone.utc).isoformat(),
             },

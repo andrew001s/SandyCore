@@ -3,6 +3,27 @@ from typing import Annotated, Literal, Optional
 from pydantic import BaseModel, Field
 
 
+class EdgeTtsProfileModel(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    voice: str = Field(max_length=256)
+    rate: str = Field(default="+0%", max_length=16)
+    pitch: str = Field(default="+0Hz", max_length=16)
+
+
+class CharacterProfileModel(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    id: str = Field(min_length=1, max_length=64)
+    name: str = Field(min_length=1, max_length=28)
+    persona_profile: Optional[dict] = None
+    tts_provider: Literal["edge_tts", "local_tts", "fish_audio"]
+    voice_id: Optional[str] = Field(default=None, max_length=512)
+    language: Optional[str] = Field(default=None, max_length=32)
+    edge_tts: Optional[EdgeTtsProfileModel] = None
+    local_tts_voice: Optional[str] = Field(default=None, max_length=128)
+
+
 class ClientSettingsModel(BaseModel):
     twitch_channel: Optional[str] = None
     gemini_api_key: Optional[str] = None
@@ -24,6 +45,9 @@ class ClientSettingsModel(BaseModel):
     youtube_broadcast_id: Optional[str] = None
     youtube_live_chat_id: Optional[str] = None
     persona_profile: Optional[dict] = None
+    character_profiles: Optional[list[CharacterProfileModel]] = Field(
+        default=None, max_length=50
+    )
     prompt_overrides: Optional[dict] = None
     feature_flags: Optional[dict] = None
     custom_banned_words: Optional[list[str]] = None

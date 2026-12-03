@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import collections
-from typing import Any
 import httpx
+from typing import Any
 from app.adapters.websocket_adapter import WebsocketAdapter
 from app.core.use_cases.eventsub_use_case import EventSubUseCase
 from app.services.client_settings import (
@@ -35,6 +35,20 @@ from app.services.youtube.events.models import (
 )
 
 DEFAULT_BOTS = {"nightbot", "streamelements", "streamlabs", "moobot"}
+
+
+def _paid_event_amount(event: YouTubeEvent, details_key: str) -> float | None:
+    snippet = event.raw_payload.get("snippet")
+    if not isinstance(snippet, dict):
+        return None
+    details = snippet.get(details_key)
+    if not isinstance(details, dict):
+        return None
+    amount_micros = details.get("amountMicros")
+    try:
+        return float(amount_micros) / 1_000_000
+    except (TypeError, ValueError):
+        return None
 
 
 class YouTubeEventHandler:
@@ -132,6 +146,13 @@ class YouTubeEventHandler:
         else:
             print(f"[YOUTUBE MODERACION] Moderación desactivada en la configuración")
 
+        await self.event_use_case.publish_avatar_trigger(
+            "chat_message",
+            {"user": author_name, "message": event.text},
+            user_id=self.user_id,
+            source="youtube",
+        )
+
         if not feature_flags.get("chat_replies", True):
             print(f"[YOUTUBE CHAT] chat_replies desactivado para {self.user_id}")
             return
@@ -194,6 +215,16 @@ class YouTubeEventHandler:
 
 
     async def _handle_super_chat(self, event: YouTubeSuperChat) -> None:
+        await self.event_use_case.publish_avatar_trigger(
+            "cheer",
+            {
+                "user": event.author.display_name,
+                "amount": _paid_event_amount(event, "superChatDetails"),
+                "message": event.comment,
+            },
+            user_id=self.user_id,
+            source="youtube",
+        )
         settings = await load_effective_settings(self.user_id)
         feature_flags = resolve_feature_flags(settings)
         if not feature_flags.get("rewards", True):
@@ -224,6 +255,16 @@ class YouTubeEventHandler:
             print(f"[YOUTUBE REWARD] Error al reaccionar a Super Chat: {repr(exc)}")
 
     async def _handle_super_sticker(self, event: YouTubeSuperSticker) -> None:
+        await self.event_use_case.publish_avatar_trigger(
+            "cheer",
+            {
+                "user": event.author.display_name,
+                "amount": _paid_event_amount(event, "superStickerDetails"),
+                "message": event.alt_text,
+            },
+            user_id=self.user_id,
+            source="youtube",
+        )
         settings = await load_effective_settings(self.user_id)
         feature_flags = resolve_feature_flags(settings)
         if not feature_flags.get("rewards", True):
@@ -253,6 +294,9 @@ class YouTubeEventHandler:
             print(f"[YOUTUBE REWARD] Error al reaccionar a Super Sticker: {repr(exc)}")
 
     async def _handle_new_sponsor(self, event: YouTubeNewSponsor) -> None:
+        await self.event_use_case.publish_avatar_trigger(
+            "subscribe", {"user": event.author.display_name}, user_id=self.user_id, source="youtube"
+        )
         settings = await load_effective_settings(self.user_id)
         feature_flags = resolve_feature_flags(settings)
         if not feature_flags.get("events", True):
@@ -278,6 +322,12 @@ class YouTubeEventHandler:
             print(f"[YOUTUBE EVENT] Error al reaccionar a nuevo patrocinador: {repr(exc)}")
 
     async def _handle_member_milestone(self, event: YouTubeMemberMilestone) -> None:
+        await self.event_use_case.publish_avatar_trigger(
+            "subscription_message",
+            {"user": event.author.display_name, "message": event.comment, "count": event.months},
+            user_id=self.user_id,
+            source="youtube",
+        )
         settings = await load_effective_settings(self.user_id)
         feature_flags = resolve_feature_flags(settings)
         if not feature_flags.get("events", True):
@@ -306,6 +356,12 @@ class YouTubeEventHandler:
             print(f"[YOUTUBE EVENT] Error al reaccionar a hito de membresía: {repr(exc)}")
 
     async def _handle_membership_gifting(self, event: YouTubeMembershipGifting) -> None:
+        await self.event_use_case.publish_avatar_trigger(
+            "sub_gift",
+            {"user": event.author.display_name, "count": event.gift_count},
+            user_id=self.user_id,
+            source="youtube",
+        )
         settings = await load_effective_settings(self.user_id)
         feature_flags = resolve_feature_flags(settings)
         if not feature_flags.get("events", True):

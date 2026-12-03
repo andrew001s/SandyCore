@@ -192,24 +192,43 @@ async def _handle_non_chat_event(
     settings = await load_effective_settings(user_id)
 
     if event_type == "channel.followed":
+        await event_use_case.publish_avatar_trigger(
+            "follow", {"user": actor}, user_id=user_id, source="kick"
+        )
         message = f"Kick follow: {actor or 'usuario desconocido'}"
         response = await response_gemini_events(message, user_id)
         await event_use_case.handle_events("reaction", message, response, user_id=user_id, voice_enabled=False)
         return JSONResponse(status_code=200, content={"ok": True, "handled": event_type})
 
     if event_type == "channel.subscription.new":
+        await event_use_case.publish_avatar_trigger(
+            "subscribe", {"user": actor}, user_id=user_id, source="kick"
+        )
         message = f"Kick new subscriber: {actor or 'usuario desconocido'}"
         response = await response_gemini_events(message, user_id)
         await event_use_case.handle_events("reaction", message, response, user_id=user_id, voice_enabled=False)
         return JSONResponse(status_code=200, content={"ok": True, "handled": event_type})
 
     if event_type == "channel.subscription.renewal":
+        await event_use_case.publish_avatar_trigger(
+            "subscribe",
+            {"user": actor},
+            user_id=user_id,
+            source="kick",
+        )
         message = f"Kick resub: {actor or 'usuario desconocido'}"
         response = await response_gemini_events(message, user_id)
         await event_use_case.handle_events("reaction", message, response, user_id=user_id, voice_enabled=False)
         return JSONResponse(status_code=200, content={"ok": True, "handled": event_type})
 
     if event_type == "channel.subscription.gifts":
+        gift_amount = _extract_gift_amount(event_payload)
+        await event_use_case.publish_avatar_trigger(
+            "sub_gift",
+            {"user": actor, "count": int(gift_amount) if gift_amount.isdigit() else None},
+            user_id=user_id,
+            source="kick",
+        )
         message = f"Kick gifted subs: {actor or 'usuario desconocido'}"
         response = await response_gemini_events(message, user_id)
         await event_use_case.handle_events("reaction", message, response, user_id=user_id, voice_enabled=False)
@@ -221,6 +240,18 @@ async def _handle_non_chat_event(
         if isinstance(reward_obj, dict):
             reward_id = reward_obj.get("id") or reward_obj.get("subscription_id")
         reward_title = _extract_reward_title(event_payload)
+
+        await event_use_case.publish_avatar_trigger(
+            "channel_point_reward",
+            {
+                "user": actor,
+                "rewardId": reward_id,
+                "rewardTitle": reward_title,
+                "input": _extract_message_text(event_payload),
+            },
+            user_id=user_id,
+            source="kick",
+        )
 
         from app.services.storage.supabase_store import get_custom_reward_by_id_or_title
         db_reward = await get_custom_reward_by_id_or_title(
@@ -240,6 +271,16 @@ async def _handle_non_chat_event(
     if event_type == "kicks.gifted":
         amount = _extract_gift_amount(event_payload)
         gift_name = _extract_first_string(event_payload, ("name", "type", "label", "title"))
+        await event_use_case.publish_avatar_trigger(
+            "cheer",
+            {
+                "user": actor,
+                "amount": float(amount) if amount.isdecimal() else None,
+                "message": gift_name,
+            },
+            user_id=user_id,
+            source="kick",
+        )
         message = f"Kick gifted: {amount or '0'} {gift_name or 'kicks'} by {actor or 'usuario desconocido'}"
         response = await response_gemini_rewards(message, user_id)
         await event_use_case.handle_events("reaction", message, response, user_id=user_id, voice_enabled=False)
@@ -405,6 +446,13 @@ async def handle_kick_webhook(request: Request) -> JSONResponse:
             bot=bot,
         )
         return JSONResponse(status_code=200, content={"ok": True, "ignored": True})
+
+    await event_use_case.publish_avatar_trigger(
+        "chat_message",
+        {"user": username, "message": message_text},
+        user_id=user_id,
+        source="kick",
+    )
 
     kick_client = await auth.authenticate_kick(user_id)
 
