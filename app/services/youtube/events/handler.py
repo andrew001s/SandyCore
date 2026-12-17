@@ -11,6 +11,7 @@ from app.services.client_settings import (
     resolve_chat_command,
     resolve_feature_flags,
 )
+from app.domain import chat_identity
 from app.services.gemini import (
     response_gemini_events,
     response_gemini_rewards,
@@ -166,15 +167,16 @@ class YouTubeEventHandler:
                 return
 
         full_message = f"{author_name}: {message_text}".strip()
+        turns = [chat_identity.Turn(author_name, message_text, chat_identity.youtube(event.author))]
         voice_enabled = bool(feature_flags.get("voice_replies", True))
 
         # Solo si las respuestas por voz están activadas se delega en el navegador para hablar
         if voice_enabled:
-            if await try_local_task("chat", full_message, "vtuber", self.user_id):
+            if await try_local_task("chat", turns, "vtuber", self.user_id):
                 return
 
         try:
-            response = await response_sandy(full_message, self.user_id)
+            response = await response_sandy(turns, self.user_id)
         except Exception as exc:
             print(f"[YOUTUBE CHAT] Error al generar respuesta: {repr(exc)}")
             return

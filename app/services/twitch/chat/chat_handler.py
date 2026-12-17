@@ -17,6 +17,7 @@ from app.services.client_settings import (
     resolve_chat_command,
     resolve_chunk_size,
 )
+from app.domain import chat_identity
 from app.services.gemini import response_sandy, should_delete_message, try_local_task
 from app.services.moderator import check_banned_words
 
@@ -209,7 +210,7 @@ class TwitchChatSession:
         self.bot_channel: str | None = None
         self.feature_flags: dict = {}
         self.bots: list[str] = list(DEFAULT_BOTS)
-        self.chunk_message: list[str] = []
+        self.chunk_message: list[chat_identity.Turn] = []
         self.channel_emotes: dict[str, dict[str, str]] = {}
         self.channel_emotes_loaded_at = 0.0
         self.channel_emote_refresh_task: asyncio.Task | None = None
@@ -406,6 +407,7 @@ class TwitchChatSession:
             print(f"[TWITCH CHAT] chat_replies desactivado para {self.user_id}")
             return
 
+        roles = chat_identity.twitch(msg.user, room_id)
         command = resolve_chat_command(settings)
         if command is not None:
             # Modo comando: sin lote. Solo cuenta el mensaje que invoca al bot y
@@ -415,9 +417,9 @@ class TwitchChatSession:
             texto = extract_command_message(msg.text, command)
             if texto is None:
                 return
-            batch = [f"{msg.user.name}: {texto}"]
+            batch = [chat_identity.Turn(msg.user.name, texto, roles)]
         else:
-            self.chunk_message.append(f"{msg.user.name}: {msg.text}")
+            self.chunk_message.append(chat_identity.Turn(msg.user.name, msg.text, roles))
             chunk_size = resolve_chunk_size(settings)
             if len(self.chunk_message) < chunk_size:
                 return
@@ -428,20 +430,20 @@ class TwitchChatSession:
             batch = list(self.chunk_message)
             self.chunk_message.clear()
 
-        entrada = "\n".join(batch)
+        entrada = chat_identity.chat_text(batch)
 
         # Con modelo local, el navegador resuelve la tarea entera: llama a su
         # modelo y encadena la voz directamente, igual que hace el micrófono.
         # Así el audio arranca con la primera frase sin dar la vuelta por aquí.
-        if await try_local_task("chat", entrada, "vtuber", self.user_id):
+        if await try_local_task("chat", batch, "vtuber", self.user_id):
             return
 
         try:
-            response = await response_sandy(entrada, self.user_id)
+            response = await response_sandy(batch, self.user_id)
         except Exception as exc:
             print(f"[CHAT ERROR] No se pudo generar respuesta: {repr(exc)}")
             response = "No pude responder en este momento."
-        await self._reply(msg, response, batch)
+        await self._reply(msg, response, entrada.split("\n"))
 
     async def send(self, message: str) -> bool:
         if self.chat is None:

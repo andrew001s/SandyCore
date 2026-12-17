@@ -13,6 +13,7 @@ from app.domain.ai_errors import DEFAULT_MESSAGES, UNKNOWN, classify_ai_error
 from app.services.avatar_events import build_system_event
 from app.services.client_settings import load_effective_settings
 from app.services.twitch.lifecycle import mark_activity
+from app.domain import chat_identity
 from app.domain.prompts import build_prompt_bundle, resolve_persona_profile
 from app.domain.automatic_reactions import allowed_reaction_emotions, filter_reaction_decision
 
@@ -492,11 +493,14 @@ async def _background_ai_response(
         raise
 
 
-async def response_sandy(message: str, user_id: str | None = None) -> str:
+async def response_sandy(message: str | list[chat_identity.Turn], user_id: str | None = None) -> str:
+    turns = message if isinstance(message, list) else None
+    if isinstance(message, list):
+        message = chat_identity.chat_text(message)
     settings = await load_effective_settings(user_id or get_active_user_id())
     prompts = build_prompt_bundle(settings, message if settings.get("ai_provider") != "local" else "")
     response = await _background_ai_response(
-        message, prompts["vtuber"], user_id, persona_name(settings)
+        message, chat_identity.chat_prompt(prompts["vtuber"], turns), user_id, persona_name(settings)
     )
     await _record_exchange("user:" + message, response, user_id)
     await mark_activity(user_id)
@@ -582,22 +586,7 @@ async def stream_sandy_shandrew(
     registrar = True
 
     if source == "microphone":
-        channel_name = next(
-            (
-                str(settings.get(key) or "").strip()
-                for key in ("twitch_channel", "kick_channel", "youtube_channel_title")
-                if str(settings.get(key) or "").strip()
-            ),
-            "",
-        )
-        if channel_name:
-            prompts[clave_prompt] += (
-                "\n\nIdentidad de quien habla: estás conversando directamente con "
-                f"{channel_name}, creador/a y dueño/a del canal conectado. "
-                "Dirígete a esta persona como creador/a o por el nombre del canal "
-                "si suena natural. No la trates como espectador anónimo, random "
-                "ni como alguien del chat."
-            )
+        prompts[clave_prompt] += chat_identity.microphone(settings)
 
     if response_type == "orden":
         await moderator_actions(
@@ -674,21 +663,7 @@ async def build_local_context(user_id: str | None = None) -> dict[str, Any]:
         # para que el modelo local reciba exactamente lo mismo.
         return f"{prompts[clave]}\nHistorial conversacion: {history}"
 
-    channel_name = next(
-        (
-            str(settings.get(key) or "").strip()
-            for key in ("twitch_channel", "kick_channel", "youtube_channel_title")
-            if str(settings.get(key) or "").strip()
-        ),
-        "",
-    )
-    system_prompt = compose("vtuber_shandrew")
-    if channel_name:
-        system_prompt += (
-            "\n\nIdentidad de quien habla: estás conversando directamente con "
-            f"{channel_name}, creador/a y dueño/a del canal conectado. "
-            "No le trates como espectador anónimo, random ni como alguien del chat."
-        )
+    system_prompt = compose("vtuber_shandrew") + chat_identity.microphone(settings)
 
     return {
         "persona_name": name,
@@ -757,7 +732,7 @@ async def local_stream_stats(user_id: str | None = None) -> str:
 
 async def try_local_task(
     kind: str,
-    message: str,
+    message: str | list[chat_identity.Turn],
     clave_prompt: str,
     user_id: str | None = None,
 ) -> bool:
@@ -775,6 +750,9 @@ async def try_local_task(
     from app.services import ai_relay
 
     prompts = build_prompt_bundle(settings)
+    if isinstance(message, list):
+        prompts[clave_prompt] = chat_identity.chat_prompt(prompts[clave_prompt], message)
+        message = chat_identity.chat_text(message)
     name = persona_name(settings)
     memory_enabled = settings.get("conversation_memory_enabled", True) is not False
     context = generate_context(user_id) if memory_enabled else ""

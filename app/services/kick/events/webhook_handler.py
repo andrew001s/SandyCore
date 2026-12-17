@@ -15,6 +15,7 @@ from app.services.client_settings import (
     resolve_chat_command,
     resolve_feature_flags,
 )
+from app.domain import chat_identity
 from app.services.gemini import (
     response_gemini_events,
     response_gemini_rewards,
@@ -539,7 +540,8 @@ async def handle_kick_webhook(request: Request) -> JSONResponse:
         reply_mode="voice" if feature_flags.get("voice_replies", True) else "chat",
     )
     full_message = f"{username}: {message_text}".strip()
-    response = await response_sandy(full_message, user_id)
+    turns = [chat_identity.Turn(username, message_text, chat_identity.kick(event_payload))]
+    response = await response_sandy(turns, user_id)
     if not feature_flags.get("voice_replies", True):
         try:
             kick_client = await auth.authenticate_kick(user_id)
