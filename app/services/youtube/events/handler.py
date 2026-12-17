@@ -171,12 +171,14 @@ class YouTubeEventHandler:
         voice_enabled = bool(feature_flags.get("voice_replies", True))
 
         # Solo si las respuestas por voz están activadas se delega en el navegador para hablar
-        if voice_enabled:
+        if voice_enabled and settings.get("chat_trigger_mode") != "smart":
             if await try_local_task("chat", turns, "vtuber", self.user_id):
                 return
 
         try:
             response = await response_sandy(turns, self.user_id)
+            if not response:
+                return
         except Exception as exc:
             print(f"[YOUTUBE CHAT] Error al generar respuesta: {repr(exc)}")
             return

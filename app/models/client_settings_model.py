@@ -50,6 +50,13 @@ class VrmSceneModel(BaseModel):
     camera: Optional[dict] = None
 
 
+class SmartChatModel(BaseModel):
+    frequency: int = Field(default=50, ge=0, le=100)
+    cooldown: int = Field(default=5, ge=0, le=60)
+    deduplicate: bool = True
+    mentions: bool = True
+
+
 class ClientSettingsModel(BaseModel):
     twitch_channel: Optional[str] = None
     gemini_api_key: Optional[str] = None
@@ -83,7 +90,8 @@ class ClientSettingsModel(BaseModel):
     custom_banned_links: Optional[list[str]] = None
     service_mode: Optional[str] = None
     chunk_size: Optional[int] = None
-    chat_trigger_mode: Optional[Literal["batch", "command"]] = None
+    chat_trigger_mode: Optional[Literal["batch", "command", "smart"]] = None
+    smart_chat: Optional[SmartChatModel] = None
     chat_command: Optional[str] = Field(default=None, max_length=32)
     onboarding_completed: Optional[bool] = None
     conversation_memory_enabled: Optional[bool] = None

@@ -13,6 +13,7 @@ from app.domain.ai_errors import DEFAULT_MESSAGES, UNKNOWN, classify_ai_error
 from app.services.avatar_events import build_system_event
 from app.services.client_settings import load_effective_settings
 from app.services.twitch.lifecycle import mark_activity
+from app.domain.smart_chat import participation, smart_prompt
 from app.domain import chat_identity
 from app.domain.prompts import build_prompt_bundle, resolve_persona_profile
 from app.domain.automatic_reactions import allowed_reaction_emotions, filter_reaction_decision
@@ -499,9 +500,22 @@ async def response_sandy(message: str | list[chat_identity.Turn], user_id: str |
         message = chat_identity.chat_text(message)
     settings = await load_effective_settings(user_id or get_active_user_id())
     prompts = build_prompt_bundle(settings, message if settings.get("ai_provider") != "local" else "")
-    response = await _background_ai_response(
-        message, chat_identity.chat_prompt(prompts["vtuber"], turns), user_id, persona_name(settings)
-    )
+    name = persona_name(settings)
+    prompt = chat_identity.chat_prompt(prompts["vtuber"], turns)
+    if turns and settings.get("chat_trigger_mode") == "smart":
+        options = {"frequency": 50, **(settings.get("smart_chat") or {})}
+        policy = participation(str(user_id or get_active_user_id()), name)
+        if policy.busy or not policy.accept(turns[0].text, name, options):
+            return ""
+        policy.busy = True
+        try:
+            response = await _background_ai_response(message, smart_prompt(prompt), user_id, name)
+            if not policy.publish(response, options):
+                return ""
+        finally:
+            policy.busy = False
+    else:
+        response = await _background_ai_response(message, prompt, user_id, name)
     await _record_exchange("user:" + message, response, user_id)
     await mark_activity(user_id)
     return response

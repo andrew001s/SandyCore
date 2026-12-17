@@ -45,6 +45,7 @@ SETTINGS_KEYS = {
     "service_mode",
     "chunk_size",
     "chat_trigger_mode",
+    "smart_chat",
     "chat_command",
     "onboarding_completed",
     "conversation_memory_enabled",
@@ -73,7 +74,7 @@ CHUNK_SIZE_MAX = 10
 #   (p. ej. "!bot hola" -> procesa "hola"), uno a uno y sin agrupar.
 CHAT_TRIGGER_BATCH = "batch"
 CHAT_TRIGGER_COMMAND = "command"
-CHAT_TRIGGER_MODES = {CHAT_TRIGGER_BATCH, CHAT_TRIGGER_COMMAND}
+CHAT_TRIGGER_MODES = {CHAT_TRIGGER_BATCH, CHAT_TRIGGER_COMMAND, "smart"}
 DEFAULT_CHAT_COMMAND = "!bot"
 CHAT_COMMAND_MAX_LENGTH = 32
 

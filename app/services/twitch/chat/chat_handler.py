@@ -408,8 +408,12 @@ class TwitchChatSession:
             return
 
         roles = chat_identity.twitch(msg.user, room_id)
+        smart = settings.get("chat_trigger_mode") == "smart"
         command = resolve_chat_command(settings)
-        if command is not None:
+        if smart:
+            self.chunk_message.clear()
+            batch = [chat_identity.Turn(msg.user.name, msg.text, roles)]
+        elif command is not None:
             # Modo comando: sin lote. Solo cuenta el mensaje que invoca al bot y
             # se procesa únicamente lo que va detrás del comando. Se vacía el
             # lote por si quedaron mensajes de cuando estaba en modo lote.
@@ -435,7 +439,7 @@ class TwitchChatSession:
         # Con modelo local, el navegador resuelve la tarea entera: llama a su
         # modelo y encadena la voz directamente, igual que hace el micrófono.
         # Así el audio arranca con la primera frase sin dar la vuelta por aquí.
-        if await try_local_task("chat", batch, "vtuber", self.user_id):
+        if not smart and await try_local_task("chat", batch, "vtuber", self.user_id):
             return
 
         try:
@@ -443,7 +447,8 @@ class TwitchChatSession:
         except Exception as exc:
             print(f"[CHAT ERROR] No se pudo generar respuesta: {repr(exc)}")
             response = "No pude responder en este momento."
-        await self._reply(msg, response, entrada.split("\n"))
+        if response:
+            await self._reply(msg, response, entrada.split("\n"))
 
     async def send(self, message: str) -> bool:
         if self.chat is None:
