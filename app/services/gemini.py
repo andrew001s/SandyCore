@@ -494,7 +494,7 @@ async def _background_ai_response(
 
 async def response_sandy(message: str, user_id: str | None = None) -> str:
     settings = await load_effective_settings(user_id or get_active_user_id())
-    prompts = build_prompt_bundle(settings)
+    prompts = build_prompt_bundle(settings, message if settings.get("ai_provider") != "local" else "")
     response = await _background_ai_response(
         message, prompts["vtuber"], user_id, persona_name(settings)
     )
@@ -505,7 +505,7 @@ async def response_sandy(message: str, user_id: str | None = None) -> str:
 
 async def response_sandy_shandrew(message: str, user_id: str | None = None) -> str:
     settings = await load_effective_settings(user_id or get_active_user_id())
-    prompts = build_prompt_bundle(settings)
+    prompts = build_prompt_bundle(settings, message if settings.get("ai_provider") != "local" else "")
     response_assist = await client_gemini_order(
         message, prompt=prompts["assist"], user_id=user_id
     )
@@ -558,7 +558,7 @@ async def stream_sandy_shandrew(
     que es la parte lenta.
     """
     settings = await load_effective_settings(user_id or get_active_user_id())
-    prompts = build_prompt_bundle(settings)
+    prompts = build_prompt_bundle(settings, message if settings.get("ai_provider") != "local" else "")
     name = persona_name(settings)
 
     # El diálogo por micrófono ya es una conversación directa con Sandy.
@@ -692,6 +692,7 @@ async def build_local_context(user_id: str | None = None) -> dict[str, Any]:
 
     return {
         "persona_name": name,
+        "conversation_examples": resolve_persona_profile(settings).get("conversation_examples", []),
         "stop": build_stop_sequences(name),
         "history": history,
         # `system_prompt` es el que necesita el dictáfono: el creador del canal

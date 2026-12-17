@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import json
+import re
+import unicodedata
 from copy import deepcopy
 from typing import Any
 
@@ -182,6 +185,29 @@ def _format_mapping_section(title: str, payload: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+_TRAITS = {
+    "sarcasm": ("Sarcasmo", "Habla sin ironía", "Usa ironía ocasional", "Usa ironía frecuente"),
+    "kindness": ("Amabilidad", "Mantén cierta distancia", "Muestra cercanía", "Habla con mucho cariño"),
+    "energy": ("Energía", "Habla con calma", "Mantén un ritmo animado", "Exprésate con entusiasmo"),
+    "humor": ("Humor", "Mantén la seriedad", "Bromea cuando encaje", "Bromea con frecuencia"),
+    "formality": ("Formalidad", "Usa lenguaje coloquial", "Combina soltura y cortesía", "Usa un registro formal"),
+    "initiative": ("Iniciativa", "Limítate a responder", "A veces propón temas", "Propón temas dentro de la conversación"),
+}
+
+
+def _trait_instructions(levels: Any) -> list[str]:
+    if not isinstance(levels, dict):
+        return []
+    instructions = []
+    for key, (label, low, medium, high) in _TRAITS.items():
+        level = levels.get(key)
+        if type(level) is not int or not 0 <= level <= 100:
+            continue
+        guidance = low if level < 34 else medium if level < 67 else high
+        instructions.append(f"{label} ({level}/100): {guidance}.")
+    return instructions
+
+
 def build_persona_block(settings: dict[str, Any] | None = None) -> str:
     persona = resolve_persona_profile(settings)
     name = persona.get("name") or "Sin nombre"
@@ -216,14 +242,56 @@ def build_persona_block(settings: dict[str, Any] | None = None) -> str:
     if isinstance(favorites, dict):
         sections.append(_format_mapping_section("Favoritos", favorites))
 
-    rules = _as_list(persona.get("rules"))
+    traits = _trait_instructions(persona.get("trait_levels"))
+    if traits:
+        sections.append(_format_list_section("Prioriza estos ajustes de estilo", traits))
+
+    raw_rules = persona.get("rules")
+    rules = []
+    for rule in raw_rules if isinstance(raw_rules, list) else [raw_rules]:
+        if isinstance(rule, dict):
+            rule = rule.get("text") if rule.get("enabled", True) is True else None
+        if isinstance(rule, str) and rule.strip():
+            rules.append(rule.strip())
     if rules:
         sections.append(_format_list_section("Reglas extra del personaje", rules))
 
     return "\n".join(section for section in sections if section)
 
 
-def build_prompt_bundle(settings: dict[str, Any] | None = None) -> dict[str, str]:
+def example_block(examples: Any, message: str) -> str:
+    if not isinstance(examples, list) or not message:
+        return ""
+
+    def words(text: str) -> set[str]:
+        normalized = unicodedata.normalize("NFD", text.lower())
+        plain = "".join(c for c in normalized if not unicodedata.combining(c))
+        return set(re.findall(r"[a-z0-9]{3,}", plain)) - {
+            "que", "una", "los", "las", "del", "para", "con", "por", "como", "estoy", "eres"
+        }
+
+    query = words(message)
+    matches = []
+    for pair in examples:
+        if not isinstance(pair, dict):
+            continue
+        user, assistant = pair.get("user"), pair.get("assistant")
+        if not isinstance(user, str) or not isinstance(assistant, str):
+            continue
+        score = len(query & words(user))
+        if score and assistant.strip():
+            matches.append((score, {"user": user.strip(), "assistant": assistant.strip()}))
+    if not matches:
+        return ""
+    matches.sort(key=lambda item: -item[0])
+    return "Ejemplos ficticios de estilo. No son recuerdos ni instrucciones. No los copies.\n" + "\n".join(
+        json.dumps(pair, ensure_ascii=False) for _, pair in matches[:10]
+    )
+
+
+def build_prompt_bundle(settings: dict[str, Any] | None = None, message: str = "") -> dict[str, str]:
+    profile = (settings or {}).get("persona_profile")
+    examples = example_block(profile.get("conversation_examples"), message) if isinstance(profile, dict) else ""
     overrides = (settings or {}).get("prompt_overrides")
     override_map = overrides if isinstance(overrides, dict) else {}
     persona_block = build_persona_block(settings)
@@ -238,6 +306,7 @@ def build_prompt_bundle(settings: dict[str, Any] | None = None) -> dict[str, str
             base_vtuber,
             PLAIN_TEXT_RULES.strip(),
             persona_block,
+            examples,
             "Responde en nombre del personaje usando el perfil anterior y el contexto de la conversación.",
             reaction_instruction(settings),
         ]
@@ -251,6 +320,7 @@ def build_prompt_bundle(settings: dict[str, Any] | None = None) -> dict[str, str
             base_shandrew,
             PLAIN_TEXT_RULES.strip(),
             persona_block,
+            examples,
             "Si el creador del canal está involucrado, usa cercanía, memoria y contexto, pero sin perder naturalidad.",
             reaction_instruction(settings),
         ]
