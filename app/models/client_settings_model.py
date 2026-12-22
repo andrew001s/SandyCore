@@ -50,14 +50,38 @@ class VrmSceneModel(BaseModel):
     camera: Optional[dict] = None
 
 
+class AutonomyOptions(BaseModel):
+    silence: int = Field(default=90,ge=15,le=600)
+    interval: int = Field(default=5,ge=1,le=30)
+    limit: int = Field(default=1,ge=1,le=3)
+    initiative: bool = True
+    idle: bool = True
+    history: bool = True
+    pending: bool = True
+    new_topics: bool = True
+    events: bool = False
+    triggers: list[Literal["follow","subscribe","sub_gift","raid","cheer","channel_point_reward"]] = Field(default_factory=list,max_length=6)
+
+
 class SmartChatModel(BaseModel):
+    autonomy: bool = False
+    options: Optional[AutonomyOptions] = None
     frequency: int = Field(default=50, ge=0, le=100)
     cooldown: int = Field(default=5, ge=0, le=60)
     deduplicate: bool = True
     mentions: bool = True
 
 
+class MemoryOptions(BaseModel):
+    enabled: bool = False
+    creator: bool = True
+    viewer: bool = True
+    event: bool = True
+    pending: bool = True
+
+
 class ClientSettingsModel(BaseModel):
+    long_memory: Optional[MemoryOptions] = None
     twitch_channel: Optional[str] = None
     gemini_api_key: Optional[str] = None
     gemini_model: Optional[str] = None

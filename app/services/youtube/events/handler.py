@@ -167,7 +167,8 @@ class YouTubeEventHandler:
                 return
 
         full_message = f"{author_name}: {message_text}".strip()
-        turns = [chat_identity.Turn(author_name, message_text, chat_identity.youtube(event.author))]
+        viewer = chat_identity.viewer_key("youtube", event.author.channel_id)
+        turns = [chat_identity.Turn(author_name, message_text, chat_identity.youtube(event.author), viewer)]
         voice_enabled = bool(feature_flags.get("voice_replies", True))
 
         # Solo si las respuestas por voz están activadas se delega en el navegador para hablar

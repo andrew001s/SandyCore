@@ -49,6 +49,7 @@ SETTINGS_KEYS = {
     "chat_command",
     "onboarding_completed",
     "conversation_memory_enabled",
+    "long_memory",
     "vrm_trigger_rules",
     "expression_hotkeys",
     "expression_intensities",
@@ -202,6 +203,7 @@ def _defaults() -> dict[str, Any]:
         # en cada dispositivo, en incógnito y al limpiar el almacenamiento.
         "onboarding_completed": False,
         "conversation_memory_enabled": True,
+        "long_memory": {"enabled": False, "creator": True, "viewer": True, "event": True, "pending": True},
     }
 
 

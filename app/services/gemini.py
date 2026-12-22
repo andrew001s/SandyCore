@@ -13,7 +13,9 @@ from app.domain.ai_errors import DEFAULT_MESSAGES, UNKNOWN, classify_ai_error
 from app.services.avatar_events import build_system_event
 from app.services.client_settings import load_effective_settings
 from app.services.twitch.lifecycle import mark_activity
+from app.services import autonomy
 from app.domain.smart_chat import participation, smart_prompt
+from app.services import long_memory
 from app.domain import chat_identity
 from app.domain.prompts import build_prompt_bundle, resolve_persona_profile
 from app.domain.automatic_reactions import allowed_reaction_emotions, filter_reaction_decision
@@ -468,8 +470,37 @@ async def _record_exchange(
 
 
 async def _background_ai_response(
-    message: str, prompt: str, user_id: str | None, name: str
+    message: str, prompt: str, user_id: str | None, name: str, settings: dict
 ) -> str:
+    if not user_id or not (settings.get("smart_chat") or {}).get("autonomy"):
+        return await _generate_background(message, prompt, user_id, name)
+
+    from uuid import uuid4
+
+    turn = uuid4().hex
+
+    async def notify(active):
+        try:
+            await asyncio.wait_for(
+                WebsocketAdapter().broadcast_message(
+                    {"type": "conversation_activity", "id": turn, "active": active},
+                    str(user_id),
+                    streams_first=True,
+                ),
+                timeout=0.5,
+            )
+        except Exception:
+            # An unavailable studio must not block the normal reply.
+            return
+
+    await notify(True)
+    try:
+        return await _generate_background(message, prompt, user_id, name)
+    finally:
+        await notify(False)
+
+
+async def _generate_background(message, prompt, user_id, name):
     try:
         return await client_gemini(message, prompt, user_id, name)
     except Exception as exc:
@@ -486,22 +517,32 @@ async def _background_ai_response(
             )
             try:
                 await asyncio.wait_for(
-                    WebsocketAdapter().broadcast_message(event, str(owner), streams_first=True),
+                    WebsocketAdapter().broadcast_message(
+                        event, str(owner), streams_first=True
+                    ),
                     timeout=2,
                 )
             except Exception as notification_error:
-                print(f"[AI ERROR] No se pudo avisar al panel: {type(notification_error).__name__}")
+                print(
+                    f"[AI ERROR] No se pudo avisar al panel: {type(notification_error).__name__}"
+                )
         raise
 
 
-async def response_sandy(message: str | list[chat_identity.Turn], user_id: str | None = None) -> str:
+async def response_sandy(
+    message: str | list[chat_identity.Turn], user_id: str | None = None
+) -> str:
     turns = message if isinstance(message, list) else None
     if isinstance(message, list):
         message = chat_identity.chat_text(message)
     settings = await load_effective_settings(user_id or get_active_user_id())
-    prompts = build_prompt_bundle(settings, message if settings.get("ai_provider") != "local" else "")
+    prompts = build_prompt_bundle(
+        settings, message if settings.get("ai_provider") != "local" else ""
+    )
     name = persona_name(settings)
     prompt = chat_identity.chat_prompt(prompts["vtuber"], turns)
+    if turns:
+        long_memory.enqueue(user_id, settings, "chat", turns)
     if turns and settings.get("chat_trigger_mode") == "smart":
         options = {"frequency": 50, **(settings.get("smart_chat") or {})}
         policy = participation(str(user_id or get_active_user_id()), name)
@@ -509,13 +550,19 @@ async def response_sandy(message: str | list[chat_identity.Turn], user_id: str |
             return ""
         policy.busy = True
         try:
-            response = await _background_ai_response(message, smart_prompt(prompt), user_id, name)
+            prompt += await long_memory.context(user_id, settings, message, turns)
+            response = await _background_ai_response(
+                message, smart_prompt(prompt), user_id, name, settings
+            )
             if not policy.publish(response, options):
                 return ""
         finally:
             policy.busy = False
     else:
-        response = await _background_ai_response(message, prompt, user_id, name)
+        prompt += await long_memory.context(user_id, settings, message, turns)
+        response = await _background_ai_response(
+            message, prompt, user_id, name, settings
+        )
     await _record_exchange("user:" + message, response, user_id)
     await mark_activity(user_id)
     return response
@@ -524,6 +571,8 @@ async def response_sandy(message: str | list[chat_identity.Turn], user_id: str |
 async def response_sandy_shandrew(message: str, user_id: str | None = None) -> str:
     settings = await load_effective_settings(user_id or get_active_user_id())
     prompts = build_prompt_bundle(settings, message if settings.get("ai_provider") != "local" else "")
+    prompts["vtuber_shandrew"] += await long_memory.context(user_id, settings, message)
+    long_memory.enqueue(user_id, settings, "voice", message)
     response_assist = await client_gemini_order(
         message, prompt=prompts["assist"], user_id=user_id
     )
@@ -568,6 +617,7 @@ async def stream_sandy_shandrew(
     user_id: str | None = None,
     stream_result: dict[str, Any] | None = None,
     source: str | None = None,
+    event: str | None = None,
 ) -> AsyncIterator[str]:
     """Versión en streaming de `response_sandy_shandrew`.
 
@@ -585,7 +635,10 @@ async def stream_sandy_shandrew(
     # clasificador para órdenes del stream y consultas de estadísticas.
     response_assist = None
     response_type = "interaccion"
-    if source != "microphone":
+    spontaneous = source == "autonomous"
+    if spontaneous and not (settings.get("smart_chat") or {}).get("autonomy"):
+        return
+    if source not in ("microphone", "autonomous"):
         response_assist = await client_gemini_order(
             message, prompt=prompts["assist"], user_id=user_id
         )
@@ -597,7 +650,7 @@ async def stream_sandy_shandrew(
 
     entrada = message
     clave_prompt = "vtuber_shandrew"
-    registrar = True
+    registrar = not spontaneous
 
     if source == "microphone":
         prompts[clave_prompt] += chat_identity.microphone(settings)
@@ -619,14 +672,24 @@ async def stream_sandy_shandrew(
             f"[GEMINI] response_assist.type inesperado: {getattr(response_assist, 'type', None)!r}"
         )
 
-    client = await _get_ai_client(user_id)
+    if spontaneous:
+        topic = await autonomy.instructions(
+            user_id, settings, generate_context(user_id),event
+        )
+        if not topic:
+            return
+        prompts[clave_prompt]+="\n"+topic
+    elif clave_prompt == "vtuber_shandrew":
+        prompts[clave_prompt] += await long_memory.context(user_id, settings, message)
+        long_memory.enqueue(user_id, settings, "voice", message)
     memory_enabled = settings.get("conversation_memory_enabled", True) is not False
-    context = generate_context(user_id) if memory_enabled else ""
+    context = generate_context(user_id) if memory_enabled and not spontaneous else ""
     if not memory_enabled:
         clear_history(user_id)
     # Igual que en client_gemini: el mensaje no se repite dentro del prompt.
     full_prompt = f"{prompts[clave_prompt]}\nHistorial conversacion: {context}"
 
+    client = await _get_ai_client(user_id)
     streamer = ReplyStreamer(name, allowed_emotions=allowed_reaction_emotions(settings))
     async for delta in client.generate_text_stream(
         entrada, full_prompt, build_stop_sequences(name)
@@ -652,7 +715,9 @@ async def stream_sandy_shandrew(
     await mark_activity(user_id)
 
 
-async def build_local_context(user_id: str | None = None) -> dict[str, Any]:
+async def build_local_context(
+    user_id: str | None = None, message: str = "", *, spontaneous: bool = False,event: str | None = None
+) -> dict[str, Any]:
     """Prompts y personalidad listos para un modelo que corre fuera del backend.
 
     Con proveedor local el navegador habla directo con el modelo del usuario, así
@@ -678,6 +743,16 @@ async def build_local_context(user_id: str | None = None) -> dict[str, Any]:
         return f"{prompts[clave]}\nHistorial conversacion: {history}"
 
     system_prompt = compose("vtuber_shandrew") + chat_identity.microphone(settings)
+    if spontaneous:
+        if not (settings.get("smart_chat") or {}).get("autonomy"):
+            return {}
+        topic=await autonomy.instructions(user_id,settings,history,event)
+        if not topic:
+            return {}
+        system_prompt=prompts["vtuber_shandrew"]+"\n"+topic
+    elif message:
+        system_prompt += await long_memory.context(user_id, settings, message)
+        long_memory.enqueue(user_id, settings, "voice", message)
 
     return {
         "persona_name": name,
@@ -765,7 +840,11 @@ async def try_local_task(
 
     prompts = build_prompt_bundle(settings)
     if isinstance(message, list):
+        long_memory.enqueue(user_id, settings, "chat", message)
         prompts[clave_prompt] = chat_identity.chat_prompt(prompts[clave_prompt], message)
+        prompts[clave_prompt] += await long_memory.context(
+            user_id, settings, chat_identity.chat_text(message), message
+        )
         message = chat_identity.chat_text(message)
     name = persona_name(settings)
     memory_enabled = settings.get("conversation_memory_enabled", True) is not False
@@ -782,6 +861,8 @@ async def try_local_task(
         stop=build_stop_sequences(name),
     )
     if enviado:
+        if clave_prompt == "events":
+            long_memory.enqueue(user_id, settings, "event", message)
         await mark_activity(user_id)
     else:
         print(
@@ -879,7 +960,7 @@ async def response_gemini_rewards(
     message: str, user_id: str | None = None, custom_prompt: str | None = None
 ) -> str:
     settings = await load_effective_settings(user_id or get_active_user_id())
-    
+
     if custom_prompt and custom_prompt.strip():
         from app.domain.prompts import PLAIN_TEXT_RULES, build_personality_block
         persona_block = build_personality_block(settings)
@@ -895,17 +976,20 @@ async def response_gemini_rewards(
     else:
         prompts = build_prompt_bundle(settings)
         rewards_prompt = prompts["rewards"]
-        
-    response = await _background_ai_response(message, rewards_prompt, user_id, persona_name(settings))
+
+    response = await _background_ai_response(
+        message, rewards_prompt, user_id, persona_name(settings), settings
+    )
     await mark_activity(user_id)
     return response
 
 
 async def response_gemini_events(message: str, user_id: str | None = None) -> str:
     settings = await load_effective_settings(user_id or get_active_user_id())
+    long_memory.enqueue(user_id, settings, "event", message)
     prompts = build_prompt_bundle(settings)
     response = await _background_ai_response(
-        message, prompts["events"], user_id, persona_name(settings)
+        message, prompts["events"], user_id, persona_name(settings), settings
     )
     await mark_activity(user_id)
     return response

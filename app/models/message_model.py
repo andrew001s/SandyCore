@@ -4,4 +4,5 @@ from typing import Literal
 
 class MessageModel(BaseModel):
     message: str
-    source: Literal["microphone", "chat"] | None = None
+    event: Literal["follow","subscribe","sub_gift","cheer","raid","channel_point_reward"] | None = None
+    source: Literal["microphone", "chat", "autonomous"] | None = None

@@ -1,7 +1,8 @@
 import json
 
 from fastapi import APIRouter
-from fastapi import Depends
+from fastapi import Depends, HTTPException
+from pydantic import BaseModel
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from app.adapters.gemini_services import GeminiServices
@@ -15,6 +16,7 @@ from app.models.ai_relay_models import (
     LocalOrderModel,
 )
 from app.models.message_model import MessageModel
+from app.services import long_memory
 from app.services import ai_relay
 from app.services.client_settings import load_effective_settings
 from app.services.gemini import (
@@ -86,6 +88,7 @@ async def gemini_stream(
                     current_user.user_id,
                     stream_result,
                     source=message_payload.source,
+                    **({"event":message_payload.event} if message_payload.event else {}),
                 )
             async for piece in response_stream:
                 partes.append(piece)
@@ -117,6 +120,14 @@ async def gemini_stream(
     )
 
 
+@router.post("/ai/local/context")
+async def local_voice_context(payload: MessageModel, current_user: ClerkUser = Depends(verify_clerk_session)):
+    if payload.source == "autonomous":
+        return {"context": await build_local_context(current_user.user_id, spontaneous=True,event=payload.event)}
+    contexto = await build_local_context(current_user.user_id, payload.message)
+    return {"context": contexto}
+
+
 @router.get("/ai/local/context")
 async def local_ai_context(current_user: ClerkUser = Depends(verify_clerk_session)):
     """Prompts y personalidad para un modelo local.
@@ -131,6 +142,17 @@ async def local_ai_context(current_user: ClerkUser = Depends(verify_clerk_sessio
     except Exception as exc:
         status_code, body = error_payload(exc)
         return JSONResponse(status_code=status_code, content=body)
+
+
+@router.delete("/ai/memory/permanent")
+async def clear_permanent(current_user: ClerkUser = Depends(verify_clerk_session)):
+    return {"deleted": await long_memory.clear(current_user.user_id)}
+
+
+@router.get("/ai/memory/permanent")
+async def memory_usage(current_user: ClerkUser = Depends(verify_clerk_session)):
+    plan, _, rows = await long_memory.snapshot(current_user.user_id)
+    return {"count": len(rows), "plan": plan, "plans": long_memory.domain.PLANS}
 
 
 @router.get("/ai/memory")
@@ -231,3 +253,49 @@ async def local_task_result(
     except Exception as exc:
         status_code, body = error_payload(exc)
         return JSONResponse(status_code=status_code, content=body)
+
+
+@router.get("/ai/memory/permanent/entries")
+async def list_memories(current_user: ClerkUser = Depends(verify_clerk_session)):
+    return [
+        {k: row[k] for k in ("id", "text", "category", "viewer", "active") if k in row}
+        for row in await long_memory.entries(current_user.user_id)
+    ]
+
+
+class MemoryChange(BaseModel):
+    text: str | None = None
+    active: bool | None = None
+
+
+@router.patch("/ai/memory/permanent/entries/{entry_id}")
+async def update_memory(
+    entry_id: str,
+    payload: MemoryChange,
+    current_user: ClerkUser = Depends(verify_clerk_session),
+):
+    changes = {}
+    if payload.text is not None:
+        if not long_memory.domain.safe(payload.text.strip()):
+            raise HTTPException(422, "Comprueba el texto y evita datos sensibles")
+        changes["text"] = payload.text.strip()
+    if payload.active is not None:
+        changes["active"] = payload.active
+    if not changes:
+        raise HTTPException(422, "Falta el cambio")
+    return await _change_memory(current_user, entry_id, changes)
+
+
+@router.delete("/ai/memory/permanent/entries/{entry_id}")
+async def delete_memory(
+    entry_id: str, current_user: ClerkUser = Depends(verify_clerk_session)
+):
+    return await _change_memory(current_user, entry_id, None)
+
+
+async def _change_memory(current_user, entry_id, changes):
+    try:
+        count = await long_memory.change(current_user.user_id, entry_id, changes)
+        return {"count": count}
+    except KeyError:
+        raise HTTPException(404, "Recuerdo no encontrado") from None

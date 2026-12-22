@@ -408,11 +408,12 @@ class TwitchChatSession:
             return
 
         roles = chat_identity.twitch(msg.user, room_id)
+        viewer = chat_identity.viewer_key("twitch", getattr(msg.user, "id", None))
         smart = settings.get("chat_trigger_mode") == "smart"
         command = resolve_chat_command(settings)
         if smart:
             self.chunk_message.clear()
-            batch = [chat_identity.Turn(msg.user.name, msg.text, roles)]
+            batch = [chat_identity.Turn(msg.user.name, msg.text, roles, viewer)]
         elif command is not None:
             # Modo comando: sin lote. Solo cuenta el mensaje que invoca al bot y
             # se procesa únicamente lo que va detrás del comando. Se vacía el
@@ -421,9 +422,9 @@ class TwitchChatSession:
             texto = extract_command_message(msg.text, command)
             if texto is None:
                 return
-            batch = [chat_identity.Turn(msg.user.name, texto, roles)]
+            batch = [chat_identity.Turn(msg.user.name, texto, roles, viewer)]
         else:
-            self.chunk_message.append(chat_identity.Turn(msg.user.name, msg.text, roles))
+            self.chunk_message.append(chat_identity.Turn(msg.user.name, msg.text, roles, viewer))
             chunk_size = resolve_chunk_size(settings)
             if len(self.chunk_message) < chunk_size:
                 return

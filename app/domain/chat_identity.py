@@ -6,6 +6,11 @@ class Turn:
     name: str
     text: str
     roles: list[str]
+    viewer: str | None = None
+
+
+def viewer_key(platform: str, identifier) -> str | None:
+    return f"{platform}:{identifier}" if identifier else None
 
 
 def chat_text(turns: list[Turn]) -> str:

@@ -540,7 +540,8 @@ async def handle_kick_webhook(request: Request) -> JSONResponse:
         reply_mode="voice" if feature_flags.get("voice_replies", True) else "chat",
     )
     full_message = f"{username}: {message_text}".strip()
-    turns = [chat_identity.Turn(username, message_text, chat_identity.kick(event_payload))]
+    viewer = chat_identity.viewer_key("kick", (event_payload.get("sender") or {}).get("user_id"))
+    turns = [chat_identity.Turn(username, message_text, chat_identity.kick(event_payload), viewer)]
     response = await response_sandy(turns, user_id)
     if not response:
         return JSONResponse(status_code=200, content={"ok": True, "ignored": True})
