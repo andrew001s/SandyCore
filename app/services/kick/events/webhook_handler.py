@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import json
 
 from fastapi import HTTPException, Request
@@ -9,6 +10,7 @@ from app.adapters.websocket_adapter import WebsocketAdapter
 from app.core.config import config
 from app.core.use_cases.eventsub_use_case import EventSubUseCase
 from app.services.avatar_events import build_system_event
+from app.services.chat_delivery import clear_batch, collect, delivery
 from app.services.client_settings import (
     extract_command_message,
     load_effective_settings,
@@ -347,6 +349,7 @@ async def _resolve_user_id_from_subscription(subscription_id: str | None) -> tup
 
 
 async def handle_kick_webhook(request: Request) -> JSONResponse:
+    received_at = datetime.now(timezone.utc).isoformat(timespec="microseconds")
     raw_body = await request.body()
     message_id = _header(request, "Kick-Event-Message-Id")
     timestamp = _header(request, "Kick-Event-Message-Timestamp")
@@ -423,92 +426,98 @@ async def handle_kick_webhook(request: Request) -> JSONResponse:
     username = _extract_username(event_payload)
     message_id = _extract_message_id(event_payload)
     message_text = _extract_message_text(event_payload)
-    if not message_text:
-        _log_webhook(
-            "empty_message",
-            event_type=event_type,
-            subscription_id=subscription_id or "missing",
-            bot=bot,
-        )
-        return JSONResponse(status_code=200, content={"ok": True, "ignored": True})
-
-    bots = {
-        "streamlabs",
-        "streamelements",
-        "nightbot",
-        str(settings.get("kick_bot_account") or "").strip().lower(),
-        str(settings.get("kick_channel") or "").strip().lower(),
-    }
-    if username.strip().lower() in {bot_name for bot_name in bots if bot_name}:
-        _log_webhook(
-            "ignored_bot_message",
-            event_type=event_type,
-            subscription_id=subscription_id or "missing",
-            bot=bot,
-        )
-        return JSONResponse(status_code=200, content={"ok": True, "ignored": True})
-
-    await event_use_case.publish_avatar_trigger(
-        "chat_message",
-        {"user": username, "message": message_text},
-        user_id=user_id,
-        source="kick",
-    )
-
-    kick_client = await auth.authenticate_kick(user_id)
-
-    # El diccionario solo levanta la sospecha: quien decide borrar es la IA, igual
-    # que en Twitch. Antes bastaba con que la palabra apareciera, así que un
-    # "qué idiota soy, jaja" se borraba sin más.
-    if await check_banned_words(message_text, user_id) and await should_delete_message(
-        message_text, user_id
-    ):
-        _log_webhook(
-            "blocked_banned_words",
-            event_type=event_type,
-            subscription_id=subscription_id or "missing",
-            bot=bot,
-            message_id=message_id or "missing",
-        )
-        try:
-            if message_id:
-                await kick_client.delete_chat_message(message_id)
-                _log_webhook(
-                    "deleted_message",
-                    event_type=event_type,
-                    subscription_id=subscription_id or "missing",
-                    bot=bot,
-                    message_id=message_id,
-                )
-        except Exception as exc:
-            print(f"[KICK WEBHOOK] No se pudo borrar el mensaje: {repr(exc)}")
-
-        warning_message = (
-            f"@{username} tu mensaje fue eliminado por moderación. "
-            "Evita usar palabras prohibidas."
-        ).strip()
-        try:
-            channel_id = (
-                event_payload.get("channel_id")
-                or event_payload.get("broadcaster_user_id")
-                or event_payload.get("room_id")
-            )
-            await kick_client.send_chat_message(
-                warning_message,
-                str(channel_id) if channel_id else None,
-            )
+    async with delivery(user_id, "kick", message_id or _header(request, "Kick-Event-Message-Id")) as accepted:
+        if not accepted:
+            return JSONResponse(status_code=200, content={"ok": True, "ignored": True})
+        if not message_text:
             _log_webhook(
-                "warning_sent",
+                "empty_message",
+                event_type=event_type,
+                subscription_id=subscription_id or "missing",
+                bot=bot,
+            )
+            return JSONResponse(status_code=200, content={"ok": True, "ignored": True})
+
+        bots = {
+            "streamlabs",
+            "streamelements",
+            "nightbot",
+            str(settings.get("kick_bot_account") or "").strip().lower(),
+            str(settings.get("kick_channel") or "").strip().lower(),
+        }
+        if username.strip().lower() in {bot_name for bot_name in bots if bot_name}:
+            _log_webhook(
+                "ignored_bot_message",
+                event_type=event_type,
+                subscription_id=subscription_id or "missing",
+                bot=bot,
+            )
+            return JSONResponse(status_code=200, content={"ok": True, "ignored": True})
+
+        kick_client = await auth.authenticate_kick(user_id)
+
+        # El diccionario solo levanta la sospecha: quien decide borrar es la IA, igual
+        # que en Twitch. Antes bastaba con que la palabra apareciera, así que un
+        # "qué idiota soy, jaja" se borraba sin más.
+        if await check_banned_words(message_text, user_id) and await should_delete_message(
+            message_text, user_id
+        ):
+            _log_webhook(
+                "blocked_banned_words",
                 event_type=event_type,
                 subscription_id=subscription_id or "missing",
                 bot=bot,
                 message_id=message_id or "missing",
             )
-        except Exception as exc:
-            print(f"[KICK WEBHOOK] No se pudo enviar advertencia: {repr(exc)}")
+            try:
+                if message_id:
+                    await kick_client.delete_chat_message(message_id)
+                    _log_webhook(
+                        "deleted_message",
+                        event_type=event_type,
+                        subscription_id=subscription_id or "missing",
+                        bot=bot,
+                        message_id=message_id,
+                    )
+            except Exception as exc:
+                print(f"[KICK WEBHOOK] No se pudo borrar el mensaje: {repr(exc)}")
 
-        return JSONResponse(status_code=200, content={"ok": True, "blocked": True})
+            warning_message = (
+                f"@{username} tu mensaje fue eliminado por moderación. "
+                "Evita usar palabras prohibidas."
+            ).strip()
+            try:
+                channel_id = (
+                    event_payload.get("channel_id")
+                    or event_payload.get("broadcaster_user_id")
+                    or event_payload.get("room_id")
+                )
+                await kick_client.send_chat_message(
+                    warning_message,
+                    str(channel_id) if channel_id else None,
+                )
+                _log_webhook(
+                    "warning_sent",
+                    event_type=event_type,
+                    subscription_id=subscription_id or "missing",
+                    bot=bot,
+                    message_id=message_id or "missing",
+                )
+            except Exception as exc:
+                print(f"[KICK WEBHOOK] No se pudo enviar advertencia: {repr(exc)}")
 
+            return JSONResponse(status_code=200, content={"ok": True, "blocked": True})
+
+        await event_use_case.publish_avatar_trigger(
+            "chat_message",
+            {"user": username, "message": message_text},
+            received_at=received_at,
+            user_id=user_id,
+            source="kick",
+        )
+
+    if not feature_flags.get("chat_replies", True) or settings.get("chat_trigger_mode") != "batch":
+        clear_batch(user_id, "kick")
     if not feature_flags.get("chat_replies", True):
         _log_webhook(
             "chat_replies_disabled",
@@ -539,9 +548,12 @@ async def handle_kick_webhook(request: Request) -> JSONResponse:
         bot=bot,
         reply_mode="voice" if feature_flags.get("voice_replies", True) else "chat",
     )
-    full_message = f"{username}: {message_text}".strip()
     viewer = chat_identity.viewer_key("kick", (event_payload.get("sender") or {}).get("user_id"))
-    turns = [chat_identity.Turn(username, message_text, chat_identity.kick(event_payload), viewer)]
+    turn = chat_identity.Turn(username, message_text, chat_identity.kick(event_payload), viewer)
+    turns = collect(user_id, "kick", turn, settings)
+    if not turns:
+        return JSONResponse(status_code=200, content={"ok": True})
+    full_message = chat_identity.chat_text(turns)
     response = await response_sandy(turns, user_id)
     if not response:
         return JSONResponse(status_code=200, content={"ok": True, "ignored": True})

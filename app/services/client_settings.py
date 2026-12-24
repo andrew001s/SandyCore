@@ -4,6 +4,7 @@ import time
 from functools import lru_cache
 from typing import Any
 
+from app.models.client_settings_model import SocialSettings
 from app.core.runtime import get_active_user_id
 from app.adapters.gemini_adapter import DEFAULT_GEMINI_MODEL, resolve_gemini_model
 from app.core.personality import load_personality_template
@@ -38,6 +39,7 @@ SETTINGS_KEYS = {
     "vrm_idle_presets",
     "vrm_scenes",
     "prompt_overrides",
+    "tiktok_social",
     "feature_flags",
     "custom_banned_words",
     "custom_banned_symbols",
@@ -189,6 +191,7 @@ def _defaults() -> dict[str, Any]:
         "youtube_broadcast_id": None,
         "youtube_live_chat_id": None,
         "prompt_overrides": {},
+        "tiktok_social": SocialSettings().model_dump(),
         "feature_flags": DEFAULT_FEATURE_FLAGS.copy(),
         "custom_banned_words": [],
         "custom_banned_symbols": [],

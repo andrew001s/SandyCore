@@ -100,7 +100,7 @@ def event_fact(text):
 
 
 def learn(turn, plan, name):
-    if "creador" in turn.roles:
+    if "creador" in turn.roles and not (turn.viewer or "").startswith("tiktok:"):
         return extract(turn.text, plan=plan, name=name)
     if turn.viewer:
         return extract(turn.text, viewer=turn.viewer, plan=plan, name=name)
@@ -162,7 +162,12 @@ def merge(existing, facts, plan):
             rows.remove(previous)
         candidates = [r for r in rows if r.get("viewer") == viewer] if viewer else []
         if len(candidates) < caps["viewer"]:
-            candidates = rows if len(rows) >= caps["total"] else []
+            if len(rows) >= caps["total"] and (viewer or "").startswith("tiktok:"):
+                # No expulsar recuerdos del propietario al llenar el cupo con chat público.
+                if not candidates:
+                    continue
+            else:
+                candidates = rows if len(rows) >= caps["total"] else []
         if candidates:
             old = next((r for r in candidates if not r.get("explicit")), None)
             if not old:

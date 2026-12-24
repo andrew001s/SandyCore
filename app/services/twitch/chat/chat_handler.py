@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 import asyncio
 import re
 import time
@@ -11,6 +12,7 @@ from app.adapters.websocket_adapter import WebsocketAdapter
 from app.core.runtime import get_active_user_id
 from app.core.use_cases.chat_use_case import ChatUseCase, strip_reaction_marker
 from app.core.use_cases.eventsub_use_case import EventSubUseCase
+from app.services.chat_delivery import delivery
 from app.services.client_settings import (
     extract_command_message,
     load_effective_settings,
@@ -345,63 +347,69 @@ class TwitchChatSession:
         )
 
     async def on_message(self, msg: ChatMessage) -> None:
-        print(f"[{self.user_id}] {msg.user.name}: {msg.text}")
-        if msg.user.name in self.bots:
-            # Cuenta del bot o de un bot de terceros: ni se modera ni se responde.
-            print(f"[MODERACION] {msg.user.name} está en la lista de bots; se ignora")
+        received_at = datetime.now(timezone.utc).isoformat(timespec="microseconds")
+        if not isinstance(msg.text, str) or not msg.text.strip():
             return
-
-        settings = await load_effective_settings(self.user_id)
-        self.feature_flags = settings.get("feature_flags") or {}
-
-        # Traza de la moderación: sin ella, un mensaje que no se borra puede ser
-        # el diccionario que no lo vio, el usuario que es mod o la IA que lo
-        # permitió, y desde fuera los tres casos parecen lo mismo.
-        if bool(self.feature_flags.get("moderation", True)):
-            sospechoso = await check_banned_words(msg.text, self.user_id)
-            if not sospechoso:
-                print(f"[MODERACION] Sin coincidencias en el diccionario: {msg.text!r}")
-            elif msg.user.mod:
-                print(f"[MODERACION] {msg.user.name} es moderador; no se le modera")
-        else:
-            sospechoso = False
-            print("[MODERACION] Desactivada en la configuración")
-
-        if sospechoso and msg.user.mod is False:
-            print(f"[MODERACION] Sospechoso de {msg.user.name}: {msg.text!r}")
-            # El diccionario solo levanta la sospecha; quien decide es la IA. Con
-            # modelo local la consulta va y vuelve por el canal del navegador, y
-            # si algo falla `should_delete_message` deja pasar el mensaje en vez
-            # de tumbar el chat.
-            if await should_delete_message(msg.text, self.user_id):
-                try:
-                    twitch_instance = self.twitch_bot if self.twitch_bot else self.twitch
-                    broadcaster_id = await self._broadcaster_id()
-                    await twitch_instance.delete_chat_message(
-                        broadcaster_id, broadcaster_id, msg.id
-                    )
-                    await self.chat.send_message(
-                        msg.room.name,
-                        f"HEY! {msg.user.name} tu mensaje no es permitido, por favor no lo vuelvas a enviar elshan1Nojao ",
-                    )
-                except Exception as exc:
-                    print(f"[MODERACION] No se pudo borrar el mensaje: {repr(exc)}")
-                msg.text = "Mensaje no permitido"
+        async with delivery(self.user_id, "twitch", getattr(msg, "id", None)) as accepted:
+            if not accepted:
+                return
+            if msg.user.name in self.bots:
+                # Cuenta del bot o de un bot de terceros: ni se modera ni se responde.
+                print(f"[MODERACION] {msg.user.name} está en la lista de bots; se ignora")
                 return
 
-        room_id = getattr(msg.room, "room_id", None)
-        self._schedule_channel_emote_refresh(str(room_id) if room_id else None)
-        twitch_emotes = _get_twitch_emotes(msg.text, msg)
-        channel_emotes = _match_external_emotes(msg.text, self.channel_emotes, twitch_emotes)
-        await avatar_trigger_use_case.publish_avatar_trigger(
-            "chat_message",
-            {
-                "user": msg.user.name,
-                "message": msg.text,
-                "emotes": twitch_emotes + channel_emotes,
-            },
-            user_id=self.user_id,
-        )
+            settings = await load_effective_settings(self.user_id)
+            self.feature_flags = settings.get("feature_flags") or {}
+
+            # Traza de la moderación: sin ella, un mensaje que no se borra puede ser
+            # el diccionario que no lo vio, el usuario que es mod o la IA que lo
+            # permitió, y desde fuera los tres casos parecen lo mismo.
+            if bool(self.feature_flags.get("moderation", True)):
+                sospechoso = await check_banned_words(msg.text, self.user_id)
+                if not sospechoso:
+                    print(f"[MODERACION] Sin coincidencias en el diccionario: {msg.text!r}")
+                elif msg.user.mod:
+                    print(f"[MODERACION] {msg.user.name} es moderador; no se le modera")
+            else:
+                sospechoso = False
+                print("[MODERACION] Desactivada en la configuración")
+
+            if sospechoso and msg.user.mod is False:
+                print(f"[MODERACION] Sospechoso de {msg.user.name}: {msg.text!r}")
+                # El diccionario solo levanta la sospecha; quien decide es la IA. Con
+                # modelo local la consulta va y vuelve por el canal del navegador, y
+                # si algo falla `should_delete_message` deja pasar el mensaje en vez
+                # de tumbar el chat.
+                if await should_delete_message(msg.text, self.user_id):
+                    try:
+                        twitch_instance = self.twitch_bot if self.twitch_bot else self.twitch
+                        broadcaster_id = await self._broadcaster_id()
+                        await twitch_instance.delete_chat_message(
+                            broadcaster_id, broadcaster_id, msg.id
+                        )
+                        await self.chat.send_message(
+                            msg.room.name,
+                            f"HEY! {msg.user.name} tu mensaje no es permitido, por favor no lo vuelvas a enviar elshan1Nojao ",
+                        )
+                    except Exception as exc:
+                        print(f"[MODERACION] No se pudo borrar el mensaje: {repr(exc)}")
+                    msg.text = "Mensaje no permitido"
+                    return
+
+            room_id = getattr(msg.room, "room_id", None)
+            self._schedule_channel_emote_refresh(str(room_id) if room_id else None)
+            twitch_emotes = _get_twitch_emotes(msg.text, msg)
+            channel_emotes = _match_external_emotes(msg.text, self.channel_emotes, twitch_emotes)
+            await avatar_trigger_use_case.publish_avatar_trigger(
+                "chat_message",
+                {
+                    "user": msg.user.name,
+                    "message": msg.text,
+                    "emotes": twitch_emotes + channel_emotes,
+                },
+                received_at=received_at,
+                user_id=self.user_id,
+            )
 
         if not self.feature_flags.get("chat_replies", True):
             print(f"[TWITCH CHAT] chat_replies desactivado para {self.user_id}")

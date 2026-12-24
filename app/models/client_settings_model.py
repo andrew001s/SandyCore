@@ -80,7 +80,31 @@ class MemoryOptions(BaseModel):
     pending: bool = True
 
 
+class SocialRule(BaseModel):
+    model_config = {"extra": "forbid", "strict": True}
+    enabled: bool = True
+    cooldown: int = Field(default=10, ge=5, le=600)
+    prompt: str = Field(default="", max_length=2000)
+
+
+class ShareRule(SocialRule):
+    cooldown: int = Field(default=15, ge=5, le=600)
+
+
+class LikeRule(SocialRule):
+    cooldown: int = Field(default=60, ge=10, le=600)
+    milestone: int = Field(default=1000, ge=100, le=100000)
+
+
+class SocialSettings(BaseModel):
+    model_config = {"extra": "forbid"}
+    follow: SocialRule = SocialRule()
+    share: ShareRule = ShareRule()
+    like: LikeRule = LikeRule()
+
+
 class ClientSettingsModel(BaseModel):
+    tiktok_social: Optional[SocialSettings] = None
     long_memory: Optional[MemoryOptions] = None
     twitch_channel: Optional[str] = None
     gemini_api_key: Optional[str] = None

@@ -133,6 +133,13 @@ async def context(owner, settings, message, turns=None):
     except Exception:
         return ""
     viewer = turns[0].viewer if turns and len(turns) == 1 else None
+    # Un canal público de TikTok no acredita la propiedad de esta cuenta.
+    if turns and any((turn.viewer or "").startswith("tiktok:") for turn in turns):
+        rows = [
+            row
+            for row in rows
+            if viewer and row.get("viewer") == viewer and row["category"] == "viewer"
+        ]
     facts = domain.recall(rows, message, options, plan, viewer)
     if not facts:
         return ""

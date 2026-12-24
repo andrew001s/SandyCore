@@ -1,9 +1,16 @@
+from typing import Literal
+
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field, field_validator
 
 from app.adapters.kick_services import KickService
 from app.adapters.twitch_services import TwitchService
 from app.core.security.clerk import ClerkUser, verify_clerk_session
+from app.services import gemini, tiktok_catalog
+from app.services.tiktok_social import like_message, viewer_message
+from app.services.tiktok_gifts import Gift
+from app.services.storage import supabase_store as store
 from app.services.storage.supabase_store import (
     get_custom_rewards,
     save_custom_rewards,
@@ -141,3 +148,104 @@ async def save_rewards(payload: dict, current_user: ClerkUser = Depends(verify_c
     except Exception as e:
         print(f"[REWARDS ROUTER] Error al guardar recompensas para {user_id}: {repr(e)}")
         raise HTTPException(status_code=500, detail=f"Error interno al guardar: {str(e)}")
+
+
+@router.get("/tiktok")
+async def get_tiktok_catalog(current_user: ClerkUser = Depends(verify_clerk_session)):
+    uid = current_user.user_id
+    username = await store.get_tiktok(uid)
+    if not username:
+        return {"status": "unlinked", "gifts": []}
+    saved = await get_custom_rewards(uid, "tiktok")
+    try:
+        gifts = await tiktok_catalog.load(username)
+    except Exception:  # noqa: BLE001 - fallos del proveedor no invalidan las reglas guardadas
+        gifts = []
+    if not gifts:
+        return {
+            "status": "unavailable",
+            "gifts": [
+                dict(
+                    platform="tiktok",
+                    reward_id=r["reward_id"],
+                    title=r["title"],
+                    cost=None,
+                    image_url=None,
+                    enabled=r["enabled"],
+                    prompt=r["prompt"],
+                )
+                for r in saved
+            ],
+        }
+    by_id = {r["reward_id"]: r for r in saved}
+    for gift in gifts:
+        if rule := by_id.get(gift["reward_id"]):
+            gift.update(enabled=rule["enabled"], prompt=rule["prompt"])
+    return {"status": "ready", "gifts": gifts}
+
+
+class GiftPreview(BaseModel, extra="forbid", str_strip_whitespace=True):
+    enabled: bool = False
+    prompt: str = Field(default="", max_length=4000)
+    viewer: str = Field(min_length=1, max_length=64)
+    gift: str = Field(min_length=1, max_length=150)
+    count: int = Field(ge=1, le=100, strict=True)
+    cost: int = Field(ge=0, le=100000000, strict=True)
+
+
+@router.post("/tiktok/preview")
+async def preview(
+    data: GiftPreview, current_user: ClerkUser = Depends(verify_clerk_session)
+):
+    gift = Gift(data.viewer, data.gift, data.count, data.count * data.cost)
+    message, prompt = gift.instructions(data.prompt if data.enabled else "")
+    try:
+        text = await gemini.preview_reward(message, current_user.user_id, prompt)
+    except Exception:  # noqa: BLE001 - no exponer datos del proveedor ni avisar al directo
+        raise HTTPException(502, "No se pudo generar la reacción de prueba.") from None
+    if not text:
+        raise HTTPException(502, "La IA no devolvió una respuesta.")
+    return {"text": text, "diamonds": gift.diamonds, "intensity": gift.intensity}
+
+
+class SocialPreviewBase(BaseModel, extra="forbid"):
+    prompt: str = Field(default="", max_length=2000)
+
+
+class LikePreview(SocialPreviewBase):
+    kind: Literal["like"]
+    milestone: int = Field(ge=100, le=100000, strict=True)
+    multiplier: Literal[1, 2, 5, 10]
+
+    @field_validator("multiplier", mode="before")
+    @classmethod
+    def require_integer(cls, value: object) -> int:
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ValueError("El multiplicador debe ser un número entero.")
+        return value
+
+
+class ViewerPreview(SocialPreviewBase, str_strip_whitespace=True):
+    kind: Literal["follow", "share"]
+    viewer: str = Field(min_length=1, max_length=64)
+
+
+@router.post("/tiktok/social/preview")
+async def preview_social(
+    data: ViewerPreview | LikePreview,
+    current_user: ClerkUser = Depends(verify_clerk_session),
+):
+    if isinstance(data, LikePreview):
+        reached = data.milestone * data.multiplier
+        message = like_message(reached, data.milestone, data.prompt)
+    else:
+        message = viewer_message(data.kind, data.viewer, data.prompt)
+    try:
+        text = await gemini.preview_social_event(message, current_user.user_id)
+    except Exception:  # noqa: BLE001 - no exponer detalles del proveedor
+        raise HTTPException(502, "No se pudo generar la reacción de prueba.") from None
+    if not text:
+        raise HTTPException(502, "La IA no devolvió una respuesta.")
+    if isinstance(data, LikePreview):
+        return {"text": text, "next_goal": reached + data.milestone}
+    return {"text": text}

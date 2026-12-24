@@ -530,7 +530,8 @@ async def _generate_background(message, prompt, user_id, name):
 
 
 async def response_sandy(
-    message: str | list[chat_identity.Turn], user_id: str | None = None
+    message: str | list[chat_identity.Turn], user_id: str | None = None,
+    *, use_long_memory: bool = True,
 ) -> str:
     turns = message if isinstance(message, list) else None
     if isinstance(message, list):
@@ -541,7 +542,7 @@ async def response_sandy(
     )
     name = persona_name(settings)
     prompt = chat_identity.chat_prompt(prompts["vtuber"], turns)
-    if turns:
+    if turns and use_long_memory:
         long_memory.enqueue(user_id, settings, "chat", turns)
     if turns and settings.get("chat_trigger_mode") == "smart":
         options = {"frequency": 50, **(settings.get("smart_chat") or {})}
@@ -550,7 +551,8 @@ async def response_sandy(
             return ""
         policy.busy = True
         try:
-            prompt += await long_memory.context(user_id, settings, message, turns)
+            if use_long_memory:
+                prompt += await long_memory.context(user_id, settings, message, turns)
             response = await _background_ai_response(
                 message, smart_prompt(prompt), user_id, name, settings
             )
@@ -559,7 +561,8 @@ async def response_sandy(
         finally:
             policy.busy = False
     else:
-        prompt += await long_memory.context(user_id, settings, message, turns)
+        if use_long_memory:
+            prompt += await long_memory.context(user_id, settings, message, turns)
         response = await _background_ai_response(
             message, prompt, user_id, name, settings
         )
@@ -824,6 +827,7 @@ async def try_local_task(
     message: str | list[chat_identity.Turn],
     clave_prompt: str,
     user_id: str | None = None,
+    *, use_long_memory: bool = True,
 ) -> bool:
     """Delega la respuesta en el navegador cuando el proveedor es el modelo local.
 
@@ -840,11 +844,12 @@ async def try_local_task(
 
     prompts = build_prompt_bundle(settings)
     if isinstance(message, list):
-        long_memory.enqueue(user_id, settings, "chat", message)
         prompts[clave_prompt] = chat_identity.chat_prompt(prompts[clave_prompt], message)
-        prompts[clave_prompt] += await long_memory.context(
-            user_id, settings, chat_identity.chat_text(message), message
-        )
+        if use_long_memory:
+            long_memory.enqueue(user_id, settings, "chat", message)
+            prompts[clave_prompt] += await long_memory.context(
+                user_id, settings, chat_identity.chat_text(message), message
+            )
         message = chat_identity.chat_text(message)
     name = persona_name(settings)
     memory_enabled = settings.get("conversation_memory_enabled", True) is not False
@@ -956,14 +961,10 @@ async def check_message(message: str, user_id: str | None = None) -> str:
     return await client.generate_verdict(message, prompts["mod"])
 
 
-async def response_gemini_rewards(
-    message: str, user_id: str | None = None, custom_prompt: str | None = None
-) -> str:
-    settings = await load_effective_settings(user_id or get_active_user_id())
-
+def _reward_prompt(settings: dict, custom_prompt: str | None) -> str:
     if custom_prompt and custom_prompt.strip():
-        from app.domain.prompts import PLAIN_TEXT_RULES, build_personality_block
-        persona_block = build_personality_block(settings)
+        from app.domain.prompts import PLAIN_TEXT_RULES, build_persona_block
+        persona_block = build_persona_block(settings)
         rewards_prompt = "\n".join(
             part
             for part in [
@@ -977,6 +978,15 @@ async def response_gemini_rewards(
         prompts = build_prompt_bundle(settings)
         rewards_prompt = prompts["rewards"]
 
+    return rewards_prompt
+
+
+async def response_gemini_rewards(
+    message: str, user_id: str | None = None, custom_prompt: str | None = None
+) -> str:
+    settings = await load_effective_settings(user_id or get_active_user_id())
+
+    rewards_prompt = _reward_prompt(settings, custom_prompt)
     response = await _background_ai_response(
         message, rewards_prompt, user_id, persona_name(settings), settings
     )
@@ -993,3 +1003,23 @@ async def response_gemini_events(message: str, user_id: str | None = None) -> st
     )
     await mark_activity(user_id)
     return response
+
+
+async def preview_reward(message: str, user_id: str, instruction: str) -> str:
+    client = await _get_ai_client(user_id)
+    settings = await load_effective_settings(user_id)
+    name = persona_name(settings)
+    raw = await client.generate_text(
+        message, _reward_prompt(settings, instruction), build_stop_sequences(name)
+    )
+    return _sanitize_reply(raw, name)
+
+
+async def preview_social_event(message: str, user_id: str) -> str:
+    client = await _get_ai_client(user_id)
+    settings = await load_effective_settings(user_id)
+    name = persona_name(settings)
+    raw = await client.generate_text(
+        message, build_prompt_bundle(settings)["events"], build_stop_sequences(name)
+    )
+    return _sanitize_reply(raw, name)

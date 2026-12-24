@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import collections
 import httpx
 from typing import Any
 from app.adapters.websocket_adapter import WebsocketAdapter
 from app.core.use_cases.eventsub_use_case import EventSubUseCase
+from app.services.chat_delivery import clear_batch, collect, delivery
 from app.services.client_settings import (
     extract_command_message,
     load_effective_settings,
@@ -101,59 +103,67 @@ class YouTubeEventHandler:
             print(f"[YOUTUBE EVENT] Chat finalizado para {self.user_id}")
 
     async def _handle_text_message(self, event: YouTubeTextMessage, live_chat_id: str) -> None:
+        received_at = datetime.now(timezone.utc).isoformat(timespec="microseconds")
         settings = await load_effective_settings(self.user_id)
         feature_flags = resolve_feature_flags(settings)
         bots = await self._resolve_bots(settings)
 
+        if not isinstance(event.text, str) or not event.text.strip():
+            return
         author_name = event.author.display_name
         # Ignorar si es un bot configurado o si es un mensaje enviado por Sandy
         if author_name.lower() in bots or event.event_id in self.sent_message_ids:
             return
 
-        print(f"[YOUTUBE CHAT] {author_name}: {event.text}")
+        async with delivery(self.user_id, "youtube", event.event_id) as accepted:
+            if not accepted:
+                return
 
-        # Moderación de palabras prohibidas
-        if feature_flags.get("moderation", True):
-            is_banned = await check_banned_words(event.text, self.user_id)
-            if is_banned:
-                print(
-                    f"[YOUTUBE MODERACION] Palabra prohibida detectada en mensaje de {author_name}: "
-                    f"{event.text!r}. Consultando a la IA..."
-                )
-                if await should_delete_message(event.text, self.user_id):
-                    print(f"[YOUTUBE MODERACION] IA confirmó infracción para {author_name}. Eliminando mensaje...")
-                    try:
-                        if event.event_id:
-                            await self.client.delete_chat_message(event.event_id)
-                            print(f"[YOUTUBE MODERACION] Mensaje {event.event_id} eliminado exitosamente de YouTube")
-                    except Exception as exc:
-                        print(f"[YOUTUBE MODERACION] No se pudo borrar el mensaje: {repr(exc)}")
-
-                    warning_message = (
-                        f"@{author_name} tu mensaje fue eliminado por moderación. "
-                        "Evita usar palabras prohibidas."
+            # Moderación de palabras prohibidas
+            if feature_flags.get("moderation", True):
+                is_banned = await check_banned_words(event.text, self.user_id)
+                if is_banned:
+                    print(
+                        f"[YOUTUBE MODERACION] Palabra prohibida detectada en mensaje de {author_name}: "
+                        f"{event.text!r}. Consultando a la IA..."
                     )
-                    try:
-                        res = await self.client.send_chat_message(live_chat_id, warning_message)
-                        if isinstance(res, dict) and res.get("id"):
-                            self.record_sent_message(res.get("id"))
-                    except Exception as exc:
-                        print(f"[YOUTUBE MODERACION] No se pudo enviar advertencia: {repr(exc)}")
-                    return
+                    if await should_delete_message(event.text, self.user_id):
+                        print(f"[YOUTUBE MODERACION] IA confirmó infracción para {author_name}. Eliminando mensaje...")
+                        try:
+                            if event.event_id:
+                                await self.client.delete_chat_message(event.event_id)
+                                print(f"[YOUTUBE MODERACION] Mensaje {event.event_id} eliminado exitosamente de YouTube")
+                        except Exception as exc:
+                            print(f"[YOUTUBE MODERACION] No se pudo borrar el mensaje: {repr(exc)}")
+
+                        warning_message = (
+                            f"@{author_name} tu mensaje fue eliminado por moderación. "
+                            "Evita usar palabras prohibidas."
+                        )
+                        try:
+                            res = await self.client.send_chat_message(live_chat_id, warning_message)
+                            if isinstance(res, dict) and res.get("id"):
+                                self.record_sent_message(res.get("id"))
+                        except Exception as exc:
+                            print(f"[YOUTUBE MODERACION] No se pudo enviar advertencia: {repr(exc)}")
+                        return
+                    else:
+                        print(f"[YOUTUBE MODERACION] IA determinó que el mensaje es inocuo en contexto: {event.text!r}")
                 else:
-                    print(f"[YOUTUBE MODERACION] IA determinó que el mensaje es inocuo en contexto: {event.text!r}")
+                    print(f"[YOUTUBE MODERACION] Sin coincidencias en diccionario para: {event.text!r}")
             else:
-                print(f"[YOUTUBE MODERACION] Sin coincidencias en diccionario para: {event.text!r}")
-        else:
-            print(f"[YOUTUBE MODERACION] Moderación desactivada en la configuración")
+                print(f"[YOUTUBE MODERACION] Moderación desactivada en la configuración")
 
-        await self.event_use_case.publish_avatar_trigger(
-            "chat_message",
-            {"user": author_name, "message": event.text},
-            user_id=self.user_id,
-            source="youtube",
-        )
+            await self.event_use_case.publish_avatar_trigger(
+                "chat_message",
+                {"user": author_name, "message": event.text},
+                received_at=received_at,
+                user_id=self.user_id,
+                source="youtube",
+            )
 
+        if not feature_flags.get("chat_replies", True) or settings.get("chat_trigger_mode") != "batch":
+            clear_batch(self.user_id, "youtube")
         if not feature_flags.get("chat_replies", True):
             print(f"[YOUTUBE CHAT] chat_replies desactivado para {self.user_id}")
             return
@@ -166,9 +176,12 @@ class YouTubeEventHandler:
             if message_text is None:
                 return
 
-        full_message = f"{author_name}: {message_text}".strip()
         viewer = chat_identity.viewer_key("youtube", event.author.channel_id)
-        turns = [chat_identity.Turn(author_name, message_text, chat_identity.youtube(event.author), viewer)]
+        turn = chat_identity.Turn(author_name, message_text, chat_identity.youtube(event.author), viewer)
+        turns = collect(self.user_id, "youtube", turn, settings)
+        if not turns:
+            return
+        full_message = chat_identity.chat_text(turns)
         voice_enabled = bool(feature_flags.get("voice_replies", True))
 
         # Solo si las respuestas por voz están activadas se delega en el navegador para hablar
