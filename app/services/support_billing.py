@@ -270,11 +270,13 @@ def require_session(user) -> None:
 
 
 async def status(user, receipt_id: str | None = None) -> dict:
+    from app.domain.long_memory import PLANS
     require_session(user)
     limit_requests(f"status:{user.user_id}", 120)
     if receipt_id:
         limit_requests(f"restore:{user.user_id}", 6)
     base = {
+        "memory_plans": PLANS,
         "available": configured(),
         "amount_cents": PRICE_CENTS,
         "currency": CURRENCY,

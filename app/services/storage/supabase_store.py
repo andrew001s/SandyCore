@@ -491,3 +491,20 @@ async def get_custom_reward_by_id_or_title(
     user_id: str, platform: str, reward_id: str | None = None, title: str | None = None
 ) -> dict[str, Any] | None:
     return await asyncio.to_thread(get_custom_reward_by_id_or_title_sync, user_id, platform, reward_id, title)
+
+
+async def save_tiktok(user_id: str, username: str):
+    await asyncio.to_thread(lambda: _supabase_client().table("tiktok_channels").upsert(
+        {"user_id": user_id, "username": username}
+    ).execute())
+
+
+async def get_tiktok(user_id: str) -> str | None:
+    result = await asyncio.to_thread(lambda: _supabase_client().table("tiktok_channels")
+                                    .select("username").eq("user_id", user_id).execute())
+    return result.data[0]["username"] if result.data else None
+
+
+async def delete_tiktok(user_id: str):
+    await asyncio.to_thread(lambda: _supabase_client().table("tiktok_channels")
+                            .delete().eq("user_id", user_id).execute())

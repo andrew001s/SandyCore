@@ -30,6 +30,11 @@ PALABRAS_BASE, FRAGMENTOS_BASE = _partir(BANNED_WORDS)
 
 async def check_banned_words(message, user_id: str | None = None):
     settings = await load_effective_settings(user_id)
+    return is_banned(message, settings)
+
+
+def is_banned(message: str, settings: dict) -> bool:
+    """Usa los mismos filtros con los ajustes ya cargados para este mensaje."""
     feature_flags = resolve_feature_flags(settings)
     if not feature_flags.get("moderation", True):
         return False

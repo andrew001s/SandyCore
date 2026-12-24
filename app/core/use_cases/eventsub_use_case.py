@@ -23,6 +23,8 @@ class EventSubUseCase:
         *,
         user_id: str,
         voice_enabled: bool = True,
+        reaction_intensity: float | None = None,
+        source: str = "eventsub",
     ) -> None:
         if event_kind == "speech":
             payload_builder = build_speech_event
@@ -36,7 +38,7 @@ class EventSubUseCase:
             interrupt=False if event_kind == "speech" else True,
             scene="chat" if event_kind == "speech" else "reaction",
             metadata={
-                "source": "eventsub",
+                "source": source,
                 "user_id": user_id,
                 "eventKind": event_kind,
                 "message": message,
@@ -44,6 +46,8 @@ class EventSubUseCase:
                 "voice_enabled": voice_enabled,
             },
         )
+        if event_kind == "reaction" and reaction_intensity is not None:
+            payload["intensity"] = reaction_intensity
         if event_kind != "action":
             settings = await load_effective_settings(user_id)
             allowed, _ = filter_reaction_decision(True, payload.get("emotion"), settings)
@@ -60,7 +64,7 @@ class EventSubUseCase:
         await self.websocket_port.broadcast_message(payload, user_id)
 
     async def publish_avatar_trigger(
-        self, event_name: str, data: dict, *, user_id: str
+        self, event_name: str, data: dict, *, user_id: str, source: str = "twitch", received_at: str | None = None
     ) -> None:
         """Forward the original provider event to the avatar trigger graph."""
         await self.websocket_port.broadcast_message(
@@ -68,9 +72,9 @@ class EventSubUseCase:
                 "id": f"trigger_{uuid4().hex}",
                 "type": "avatar_trigger",
                 "trigger": event_name,
-                "source": "twitch",
+                "source": source,
                 "data": data,
-                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "timestamp": received_at or datetime.now(timezone.utc).isoformat(),
             },
             user_id,
         )

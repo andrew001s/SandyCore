@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 import asyncio
 import re
 import time
@@ -11,12 +12,14 @@ from app.adapters.websocket_adapter import WebsocketAdapter
 from app.core.runtime import get_active_user_id
 from app.core.use_cases.chat_use_case import ChatUseCase, strip_reaction_marker
 from app.core.use_cases.eventsub_use_case import EventSubUseCase
+from app.services.chat_delivery import delivery
 from app.services.client_settings import (
     extract_command_message,
     load_effective_settings,
     resolve_chat_command,
     resolve_chunk_size,
 )
+from app.domain import chat_identity
 from app.services.gemini import response_sandy, should_delete_message, try_local_task
 from app.services.moderator import check_banned_words
 
@@ -209,7 +212,7 @@ class TwitchChatSession:
         self.bot_channel: str | None = None
         self.feature_flags: dict = {}
         self.bots: list[str] = list(DEFAULT_BOTS)
-        self.chunk_message: list[str] = []
+        self.chunk_message: list[chat_identity.Turn] = []
         self.channel_emotes: dict[str, dict[str, str]] = {}
         self.channel_emotes_loaded_at = 0.0
         self.channel_emote_refresh_task: asyncio.Task | None = None
@@ -344,70 +347,82 @@ class TwitchChatSession:
         )
 
     async def on_message(self, msg: ChatMessage) -> None:
-        print(f"[{self.user_id}] {msg.user.name}: {msg.text}")
-        if msg.user.name in self.bots:
-            # Cuenta del bot o de un bot de terceros: ni se modera ni se responde.
-            print(f"[MODERACION] {msg.user.name} está en la lista de bots; se ignora")
+        received_at = datetime.now(timezone.utc).isoformat(timespec="microseconds")
+        if not isinstance(msg.text, str) or not msg.text.strip():
             return
-
-        settings = await load_effective_settings(self.user_id)
-        self.feature_flags = settings.get("feature_flags") or {}
-
-        # Traza de la moderación: sin ella, un mensaje que no se borra puede ser
-        # el diccionario que no lo vio, el usuario que es mod o la IA que lo
-        # permitió, y desde fuera los tres casos parecen lo mismo.
-        if bool(self.feature_flags.get("moderation", True)):
-            sospechoso = await check_banned_words(msg.text, self.user_id)
-            if not sospechoso:
-                print(f"[MODERACION] Sin coincidencias en el diccionario: {msg.text!r}")
-            elif msg.user.mod:
-                print(f"[MODERACION] {msg.user.name} es moderador; no se le modera")
-        else:
-            sospechoso = False
-            print("[MODERACION] Desactivada en la configuración")
-
-        if sospechoso and msg.user.mod is False:
-            print(f"[MODERACION] Sospechoso de {msg.user.name}: {msg.text!r}")
-            # El diccionario solo levanta la sospecha; quien decide es la IA. Con
-            # modelo local la consulta va y vuelve por el canal del navegador, y
-            # si algo falla `should_delete_message` deja pasar el mensaje en vez
-            # de tumbar el chat.
-            if await should_delete_message(msg.text, self.user_id):
-                try:
-                    twitch_instance = self.twitch_bot if self.twitch_bot else self.twitch
-                    broadcaster_id = await self._broadcaster_id()
-                    await twitch_instance.delete_chat_message(
-                        broadcaster_id, broadcaster_id, msg.id
-                    )
-                    await self.chat.send_message(
-                        msg.room.name,
-                        f"HEY! {msg.user.name} tu mensaje no es permitido, por favor no lo vuelvas a enviar elshan1Nojao ",
-                    )
-                except Exception as exc:
-                    print(f"[MODERACION] No se pudo borrar el mensaje: {repr(exc)}")
-                msg.text = "Mensaje no permitido"
+        async with delivery(self.user_id, "twitch", getattr(msg, "id", None)) as accepted:
+            if not accepted:
+                return
+            if msg.user.name in self.bots:
+                # Cuenta del bot o de un bot de terceros: ni se modera ni se responde.
+                print(f"[MODERACION] {msg.user.name} está en la lista de bots; se ignora")
                 return
 
-        room_id = getattr(msg.room, "room_id", None)
-        self._schedule_channel_emote_refresh(str(room_id) if room_id else None)
-        twitch_emotes = _get_twitch_emotes(msg.text, msg)
-        channel_emotes = _match_external_emotes(msg.text, self.channel_emotes, twitch_emotes)
-        await avatar_trigger_use_case.publish_avatar_trigger(
-            "chat_message",
-            {
-                "user": msg.user.name,
-                "message": msg.text,
-                "emotes": twitch_emotes + channel_emotes,
-            },
-            user_id=self.user_id,
-        )
+            settings = await load_effective_settings(self.user_id)
+            self.feature_flags = settings.get("feature_flags") or {}
+
+            # Traza de la moderación: sin ella, un mensaje que no se borra puede ser
+            # el diccionario que no lo vio, el usuario que es mod o la IA que lo
+            # permitió, y desde fuera los tres casos parecen lo mismo.
+            if bool(self.feature_flags.get("moderation", True)):
+                sospechoso = await check_banned_words(msg.text, self.user_id)
+                if not sospechoso:
+                    print(f"[MODERACION] Sin coincidencias en el diccionario: {msg.text!r}")
+                elif msg.user.mod:
+                    print(f"[MODERACION] {msg.user.name} es moderador; no se le modera")
+            else:
+                sospechoso = False
+                print("[MODERACION] Desactivada en la configuración")
+
+            if sospechoso and msg.user.mod is False:
+                print(f"[MODERACION] Sospechoso de {msg.user.name}: {msg.text!r}")
+                # El diccionario solo levanta la sospecha; quien decide es la IA. Con
+                # modelo local la consulta va y vuelve por el canal del navegador, y
+                # si algo falla `should_delete_message` deja pasar el mensaje en vez
+                # de tumbar el chat.
+                if await should_delete_message(msg.text, self.user_id):
+                    try:
+                        twitch_instance = self.twitch_bot if self.twitch_bot else self.twitch
+                        broadcaster_id = await self._broadcaster_id()
+                        await twitch_instance.delete_chat_message(
+                            broadcaster_id, broadcaster_id, msg.id
+                        )
+                        await self.chat.send_message(
+                            msg.room.name,
+                            f"HEY! {msg.user.name} tu mensaje no es permitido, por favor no lo vuelvas a enviar elshan1Nojao ",
+                        )
+                    except Exception as exc:
+                        print(f"[MODERACION] No se pudo borrar el mensaje: {repr(exc)}")
+                    msg.text = "Mensaje no permitido"
+                    return
+
+            room_id = getattr(msg.room, "room_id", None)
+            self._schedule_channel_emote_refresh(str(room_id) if room_id else None)
+            twitch_emotes = _get_twitch_emotes(msg.text, msg)
+            channel_emotes = _match_external_emotes(msg.text, self.channel_emotes, twitch_emotes)
+            await avatar_trigger_use_case.publish_avatar_trigger(
+                "chat_message",
+                {
+                    "user": msg.user.name,
+                    "message": msg.text,
+                    "emotes": twitch_emotes + channel_emotes,
+                },
+                received_at=received_at,
+                user_id=self.user_id,
+            )
 
         if not self.feature_flags.get("chat_replies", True):
             print(f"[TWITCH CHAT] chat_replies desactivado para {self.user_id}")
             return
 
+        roles = chat_identity.twitch(msg.user, room_id)
+        viewer = chat_identity.viewer_key("twitch", getattr(msg.user, "id", None))
+        smart = settings.get("chat_trigger_mode") == "smart"
         command = resolve_chat_command(settings)
-        if command is not None:
+        if smart:
+            self.chunk_message.clear()
+            batch = [chat_identity.Turn(msg.user.name, msg.text, roles, viewer)]
+        elif command is not None:
             # Modo comando: sin lote. Solo cuenta el mensaje que invoca al bot y
             # se procesa únicamente lo que va detrás del comando. Se vacía el
             # lote por si quedaron mensajes de cuando estaba en modo lote.
@@ -415,9 +430,9 @@ class TwitchChatSession:
             texto = extract_command_message(msg.text, command)
             if texto is None:
                 return
-            batch = [f"{msg.user.name}: {texto}"]
+            batch = [chat_identity.Turn(msg.user.name, texto, roles, viewer)]
         else:
-            self.chunk_message.append(f"{msg.user.name}: {msg.text}")
+            self.chunk_message.append(chat_identity.Turn(msg.user.name, msg.text, roles, viewer))
             chunk_size = resolve_chunk_size(settings)
             if len(self.chunk_message) < chunk_size:
                 return
@@ -428,20 +443,21 @@ class TwitchChatSession:
             batch = list(self.chunk_message)
             self.chunk_message.clear()
 
-        entrada = "\n".join(batch)
+        entrada = chat_identity.chat_text(batch)
 
         # Con modelo local, el navegador resuelve la tarea entera: llama a su
         # modelo y encadena la voz directamente, igual que hace el micrófono.
         # Así el audio arranca con la primera frase sin dar la vuelta por aquí.
-        if await try_local_task("chat", entrada, "vtuber", self.user_id):
+        if not smart and await try_local_task("chat", batch, "vtuber", self.user_id):
             return
 
         try:
-            response = await response_sandy(entrada, self.user_id)
+            response = await response_sandy(batch, self.user_id)
         except Exception as exc:
             print(f"[CHAT ERROR] No se pudo generar respuesta: {repr(exc)}")
             response = "No pude responder en este momento."
-        await self._reply(msg, response, batch)
+        if response:
+            await self._reply(msg, response, entrada.split("\n"))
 
     async def send(self, message: str) -> bool:
         if self.chat is None:

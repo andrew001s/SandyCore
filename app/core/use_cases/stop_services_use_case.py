@@ -1,3 +1,5 @@
+from app.services import tiktok
+from app.services.chat_delivery import clear_batch
 from app.adapters.kick_services import KickService
 from app.adapters.twitch_services import TwitchService
 from app.adapters.youtube_services import YouTubeService
@@ -43,4 +45,9 @@ class StopServicesUseCase:
         except Exception as exc:
             print(f"[SERVICES STOP] Error al detener YouTube para {user_id}: {repr(exc)}")
 
+        if user_id:
+            clear_batch(user_id, "kick")
+            clear_batch(user_id, "youtube")
+            await tiktok.stop(user_id)
+            stopped["tiktok"] = True
         return stopped

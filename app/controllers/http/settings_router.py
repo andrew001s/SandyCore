@@ -27,6 +27,10 @@ async def update_settings(
         settings = await save_effective_settings(
             payload.model_dump(exclude_none=True), current_user.user_id
         )
+        if payload.conversation_memory_enabled is False:
+            from app.services.gemini import clear_history
+
+            clear_history(current_user.user_id)
         return JSONResponse(status_code=200, content={"settings": settings})
     except Exception as e:
         status_code, body = error_payload(e)

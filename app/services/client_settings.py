@@ -4,6 +4,7 @@ import time
 from functools import lru_cache
 from typing import Any
 
+from app.models.client_settings_model import SocialSettings
 from app.core.runtime import get_active_user_id
 from app.adapters.gemini_adapter import DEFAULT_GEMINI_MODEL, resolve_gemini_model
 from app.core.personality import load_personality_template
@@ -34,7 +35,11 @@ SETTINGS_KEYS = {
     "fish_audio_key",
     "voice_id",
     "persona_profile",
+    "character_profiles",
+    "vrm_idle_presets",
+    "vrm_scenes",
     "prompt_overrides",
+    "tiktok_social",
     "feature_flags",
     "custom_banned_words",
     "custom_banned_symbols",
@@ -42,8 +47,11 @@ SETTINGS_KEYS = {
     "service_mode",
     "chunk_size",
     "chat_trigger_mode",
+    "smart_chat",
     "chat_command",
     "onboarding_completed",
+    "conversation_memory_enabled",
+    "long_memory",
     "vrm_trigger_rules",
     "expression_hotkeys",
     "expression_intensities",
@@ -69,7 +77,7 @@ CHUNK_SIZE_MAX = 10
 #   (p. ej. "!bot hola" -> procesa "hola"), uno a uno y sin agrupar.
 CHAT_TRIGGER_BATCH = "batch"
 CHAT_TRIGGER_COMMAND = "command"
-CHAT_TRIGGER_MODES = {CHAT_TRIGGER_BATCH, CHAT_TRIGGER_COMMAND}
+CHAT_TRIGGER_MODES = {CHAT_TRIGGER_BATCH, CHAT_TRIGGER_COMMAND, "smart"}
 DEFAULT_CHAT_COMMAND = "!bot"
 CHAT_COMMAND_MAX_LENGTH = 32
 
@@ -175,11 +183,15 @@ def _defaults() -> dict[str, Any]:
         "fish_audio_key": os.getenv("FISH_AUDIO_KEY"),
         "voice_id": os.getenv("VOICE_ID"),
         "persona_profile": copy.deepcopy(_personality_template()),
+        "character_profiles": [],
+        "vrm_idle_presets": [],
+        "vrm_scenes": [],
         "youtube_channel_id": None,
         "youtube_channel_title": None,
         "youtube_broadcast_id": None,
         "youtube_live_chat_id": None,
         "prompt_overrides": {},
+        "tiktok_social": SocialSettings().model_dump(),
         "feature_flags": DEFAULT_FEATURE_FLAGS.copy(),
         "custom_banned_words": [],
         "custom_banned_symbols": [],
@@ -193,6 +205,8 @@ def _defaults() -> dict[str, Any]:
         # Vive en la cuenta, no en el navegador: si no, el onboarding reaparece
         # en cada dispositivo, en incógnito y al limpiar el almacenamiento.
         "onboarding_completed": False,
+        "conversation_memory_enabled": True,
+        "long_memory": {"enabled": False, "creator": True, "viewer": True, "event": True, "pending": True},
     }
 
 

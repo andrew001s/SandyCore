@@ -152,13 +152,29 @@ async def get_service_status(user_id: str | None = None) -> dict[str, object]:
     except Exception:
         pass
 
+    try:
+        from app.services import tiktok
+        from app.services.storage.supabase_store import get_tiktok
+
+        configured = bool(await get_tiktok(resolved))
+        tiktok_status = tiktok.status(resolved) if configured else "unlinked"
+    except Exception:
+        configured = False
+        tiktok_status = "error"
+
     return {
         "user_id": resolved,
         "service_mode": "manual",
+        "tiktok_supervision": tiktok.supervision(resolved) if configured else None,
         "running": state.running,
         "last_activity": state.last_activity.isoformat() if state.last_activity else None,
         "status": "active" if state.running else "inactive",
         "platforms": {
+            "tiktok": {
+                "connected": configured,
+                "running": tiktok_status == "connected",
+                "status": tiktok_status,
+            },
             "twitch": {
                 "connected": twitch_connected,
                 "running": bool(state.running and twitch_connected),

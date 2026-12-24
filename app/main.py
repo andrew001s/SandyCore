@@ -12,6 +12,7 @@ from app.core.rollbar import configure_rollbar
 from app.controllers.http.gemini_router import router as gemini_router
 from app.controllers.http.kick_router import router as kick_router
 from app.controllers.http.kick_webhook_router import router as kick_webhook_router
+from app.controllers.http.tiktok_router import router as tiktok_router
 from app.controllers.http.youtube_router import router as youtube_router
 from app.controllers.http.realtime_router import router as realtime_router
 from app.controllers.http.settings_router import router as settings_router
@@ -43,6 +44,8 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        from app.services import tiktok
+        await tiktok.shutdown()
         executor.shutdown(wait=False)
         try:
             from app.core.http import close_http_client
@@ -89,6 +92,7 @@ app.include_router(twitch_router)
 app.include_router(kick_router)
 app.include_router(kick_webhook_router)
 app.include_router(youtube_router)
+app.include_router(tiktok_router)
 app.include_router(settings_router)
 app.include_router(support_router)
 app.include_router(gemini_router)

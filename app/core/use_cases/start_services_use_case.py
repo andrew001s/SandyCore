@@ -1,3 +1,4 @@
+from app.services import tiktok
 from app.adapters.kick_services import KickService
 from app.adapters.twitch_services import TwitchService
 from app.adapters.youtube_services import YouTubeService
@@ -83,6 +84,11 @@ class StartServicesCase:
                 print(f"[SERVICES START] YouTube no conectado para {user_id}, omitiendo.")
         except Exception as exc:
             print(f"[SERVICES START] Error al iniciar YouTube para {user_id}: {repr(exc)}")
+
+        try:
+            started_platforms["tiktok"] = await tiktok.start(user_id)
+        except Exception:
+            started_platforms["tiktok"] = False
 
         # Marca el servicio de VTuber como activo a nivel global para el usuario
         await set_twitch_running(user_id, True)

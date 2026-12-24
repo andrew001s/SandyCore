@@ -1,16 +1,19 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import collections
-from typing import Any
 import httpx
+from typing import Any
 from app.adapters.websocket_adapter import WebsocketAdapter
 from app.core.use_cases.eventsub_use_case import EventSubUseCase
+from app.services.chat_delivery import clear_batch, collect, delivery
 from app.services.client_settings import (
     extract_command_message,
     load_effective_settings,
     resolve_chat_command,
     resolve_feature_flags,
 )
+from app.domain import chat_identity
 from app.services.gemini import (
     response_gemini_events,
     response_gemini_rewards,
@@ -35,6 +38,20 @@ from app.services.youtube.events.models import (
 )
 
 DEFAULT_BOTS = {"nightbot", "streamelements", "streamlabs", "moobot"}
+
+
+def _paid_event_amount(event: YouTubeEvent, details_key: str) -> float | None:
+    snippet = event.raw_payload.get("snippet")
+    if not isinstance(snippet, dict):
+        return None
+    details = snippet.get(details_key)
+    if not isinstance(details, dict):
+        return None
+    amount_micros = details.get("amountMicros")
+    try:
+        return float(amount_micros) / 1_000_000
+    except (TypeError, ValueError):
+        return None
 
 
 class YouTubeEventHandler:
@@ -86,52 +103,67 @@ class YouTubeEventHandler:
             print(f"[YOUTUBE EVENT] Chat finalizado para {self.user_id}")
 
     async def _handle_text_message(self, event: YouTubeTextMessage, live_chat_id: str) -> None:
+        received_at = datetime.now(timezone.utc).isoformat(timespec="microseconds")
         settings = await load_effective_settings(self.user_id)
         feature_flags = resolve_feature_flags(settings)
         bots = await self._resolve_bots(settings)
 
+        if not isinstance(event.text, str) or not event.text.strip():
+            return
         author_name = event.author.display_name
         # Ignorar si es un bot configurado o si es un mensaje enviado por Sandy
         if author_name.lower() in bots or event.event_id in self.sent_message_ids:
             return
 
-        print(f"[YOUTUBE CHAT] {author_name}: {event.text}")
+        async with delivery(self.user_id, "youtube", event.event_id) as accepted:
+            if not accepted:
+                return
 
-        # Moderación de palabras prohibidas
-        if feature_flags.get("moderation", True):
-            is_banned = await check_banned_words(event.text, self.user_id)
-            if is_banned:
-                print(
-                    f"[YOUTUBE MODERACION] Palabra prohibida detectada en mensaje de {author_name}: "
-                    f"{event.text!r}. Consultando a la IA..."
-                )
-                if await should_delete_message(event.text, self.user_id):
-                    print(f"[YOUTUBE MODERACION] IA confirmó infracción para {author_name}. Eliminando mensaje...")
-                    try:
-                        if event.event_id:
-                            await self.client.delete_chat_message(event.event_id)
-                            print(f"[YOUTUBE MODERACION] Mensaje {event.event_id} eliminado exitosamente de YouTube")
-                    except Exception as exc:
-                        print(f"[YOUTUBE MODERACION] No se pudo borrar el mensaje: {repr(exc)}")
-
-                    warning_message = (
-                        f"@{author_name} tu mensaje fue eliminado por moderación. "
-                        "Evita usar palabras prohibidas."
+            # Moderación de palabras prohibidas
+            if feature_flags.get("moderation", True):
+                is_banned = await check_banned_words(event.text, self.user_id)
+                if is_banned:
+                    print(
+                        f"[YOUTUBE MODERACION] Palabra prohibida detectada en mensaje de {author_name}: "
+                        f"{event.text!r}. Consultando a la IA..."
                     )
-                    try:
-                        res = await self.client.send_chat_message(live_chat_id, warning_message)
-                        if isinstance(res, dict) and res.get("id"):
-                            self.record_sent_message(res.get("id"))
-                    except Exception as exc:
-                        print(f"[YOUTUBE MODERACION] No se pudo enviar advertencia: {repr(exc)}")
-                    return
-                else:
-                    print(f"[YOUTUBE MODERACION] IA determinó que el mensaje es inocuo en contexto: {event.text!r}")
-            else:
-                print(f"[YOUTUBE MODERACION] Sin coincidencias en diccionario para: {event.text!r}")
-        else:
-            print(f"[YOUTUBE MODERACION] Moderación desactivada en la configuración")
+                    if await should_delete_message(event.text, self.user_id):
+                        print(f"[YOUTUBE MODERACION] IA confirmó infracción para {author_name}. Eliminando mensaje...")
+                        try:
+                            if event.event_id:
+                                await self.client.delete_chat_message(event.event_id)
+                                print(f"[YOUTUBE MODERACION] Mensaje {event.event_id} eliminado exitosamente de YouTube")
+                        except Exception as exc:
+                            print(f"[YOUTUBE MODERACION] No se pudo borrar el mensaje: {repr(exc)}")
 
+                        warning_message = (
+                            f"@{author_name} tu mensaje fue eliminado por moderación. "
+                            "Evita usar palabras prohibidas."
+                        )
+                        try:
+                            res = await self.client.send_chat_message(live_chat_id, warning_message)
+                            if isinstance(res, dict) and res.get("id"):
+                                self.record_sent_message(res.get("id"))
+                        except Exception as exc:
+                            print(f"[YOUTUBE MODERACION] No se pudo enviar advertencia: {repr(exc)}")
+                        return
+                    else:
+                        print(f"[YOUTUBE MODERACION] IA determinó que el mensaje es inocuo en contexto: {event.text!r}")
+                else:
+                    print(f"[YOUTUBE MODERACION] Sin coincidencias en diccionario para: {event.text!r}")
+            else:
+                print(f"[YOUTUBE MODERACION] Moderación desactivada en la configuración")
+
+            await self.event_use_case.publish_avatar_trigger(
+                "chat_message",
+                {"user": author_name, "message": event.text},
+                received_at=received_at,
+                user_id=self.user_id,
+                source="youtube",
+            )
+
+        if not feature_flags.get("chat_replies", True) or settings.get("chat_trigger_mode") != "batch":
+            clear_batch(self.user_id, "youtube")
         if not feature_flags.get("chat_replies", True):
             print(f"[YOUTUBE CHAT] chat_replies desactivado para {self.user_id}")
             return
@@ -144,16 +176,23 @@ class YouTubeEventHandler:
             if message_text is None:
                 return
 
-        full_message = f"{author_name}: {message_text}".strip()
+        viewer = chat_identity.viewer_key("youtube", event.author.channel_id)
+        turn = chat_identity.Turn(author_name, message_text, chat_identity.youtube(event.author), viewer)
+        turns = collect(self.user_id, "youtube", turn, settings)
+        if not turns:
+            return
+        full_message = chat_identity.chat_text(turns)
         voice_enabled = bool(feature_flags.get("voice_replies", True))
 
         # Solo si las respuestas por voz están activadas se delega en el navegador para hablar
-        if voice_enabled:
-            if await try_local_task("chat", full_message, "vtuber", self.user_id):
+        if voice_enabled and settings.get("chat_trigger_mode") != "smart":
+            if await try_local_task("chat", turns, "vtuber", self.user_id):
                 return
 
         try:
-            response = await response_sandy(full_message, self.user_id)
+            response = await response_sandy(turns, self.user_id)
+            if not response:
+                return
         except Exception as exc:
             print(f"[YOUTUBE CHAT] Error al generar respuesta: {repr(exc)}")
             return
@@ -194,6 +233,16 @@ class YouTubeEventHandler:
 
 
     async def _handle_super_chat(self, event: YouTubeSuperChat) -> None:
+        await self.event_use_case.publish_avatar_trigger(
+            "cheer",
+            {
+                "user": event.author.display_name,
+                "amount": _paid_event_amount(event, "superChatDetails"),
+                "message": event.comment,
+            },
+            user_id=self.user_id,
+            source="youtube",
+        )
         settings = await load_effective_settings(self.user_id)
         feature_flags = resolve_feature_flags(settings)
         if not feature_flags.get("rewards", True):
@@ -224,6 +273,16 @@ class YouTubeEventHandler:
             print(f"[YOUTUBE REWARD] Error al reaccionar a Super Chat: {repr(exc)}")
 
     async def _handle_super_sticker(self, event: YouTubeSuperSticker) -> None:
+        await self.event_use_case.publish_avatar_trigger(
+            "cheer",
+            {
+                "user": event.author.display_name,
+                "amount": _paid_event_amount(event, "superStickerDetails"),
+                "message": event.alt_text,
+            },
+            user_id=self.user_id,
+            source="youtube",
+        )
         settings = await load_effective_settings(self.user_id)
         feature_flags = resolve_feature_flags(settings)
         if not feature_flags.get("rewards", True):
@@ -253,6 +312,9 @@ class YouTubeEventHandler:
             print(f"[YOUTUBE REWARD] Error al reaccionar a Super Sticker: {repr(exc)}")
 
     async def _handle_new_sponsor(self, event: YouTubeNewSponsor) -> None:
+        await self.event_use_case.publish_avatar_trigger(
+            "subscribe", {"user": event.author.display_name}, user_id=self.user_id, source="youtube"
+        )
         settings = await load_effective_settings(self.user_id)
         feature_flags = resolve_feature_flags(settings)
         if not feature_flags.get("events", True):
@@ -278,6 +340,12 @@ class YouTubeEventHandler:
             print(f"[YOUTUBE EVENT] Error al reaccionar a nuevo patrocinador: {repr(exc)}")
 
     async def _handle_member_milestone(self, event: YouTubeMemberMilestone) -> None:
+        await self.event_use_case.publish_avatar_trigger(
+            "subscription_message",
+            {"user": event.author.display_name, "message": event.comment, "count": event.months},
+            user_id=self.user_id,
+            source="youtube",
+        )
         settings = await load_effective_settings(self.user_id)
         feature_flags = resolve_feature_flags(settings)
         if not feature_flags.get("events", True):
@@ -306,6 +374,12 @@ class YouTubeEventHandler:
             print(f"[YOUTUBE EVENT] Error al reaccionar a hito de membresía: {repr(exc)}")
 
     async def _handle_membership_gifting(self, event: YouTubeMembershipGifting) -> None:
+        await self.event_use_case.publish_avatar_trigger(
+            "sub_gift",
+            {"user": event.author.display_name, "count": event.gift_count},
+            user_id=self.user_id,
+            source="youtube",
+        )
         settings = await load_effective_settings(self.user_id)
         feature_flags = resolve_feature_flags(settings)
         if not feature_flags.get("events", True):
