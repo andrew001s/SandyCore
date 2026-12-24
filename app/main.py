@@ -76,7 +76,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="Sandy Core IA API",
     description="API para autenticación con Clerk, persistencia en SQLite y control de Twitch/IA.",
-    version="2.22.1",
+    version="2.23.0",
     openapi_tags=tags_metadata,
     docs_url="/docs",
     redoc_url="/redoc",

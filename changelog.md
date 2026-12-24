@@ -1,3 +1,15 @@
+## v2.23.0 (2026-12-24)
+
+### Feat
+
+- **tiktok**: integrar TikTok LIVE, eventos, chat multistream y foto de canal
+- gestionar memoria por cuenta y conversaciones autónomas
+- ✨ implement smart chat functionality with customizable settings and deduplication
+- ✨ implement chat identity management with roles and message formatting
+- ✨ add conversation examples and trait instructions to enhance persona responses
+- ✨ add conversation memory management and VRM settings models
+- ✨ add character profiles and enhance avatar trigger publishing for various events
+
 ## v2.22.1 (2026-11-27)
 
 ### Fix
